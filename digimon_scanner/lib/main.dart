@@ -2066,15 +2066,21 @@ class InventoryView extends StatefulWidget {
 }
 
 class _InventoryViewState extends State<InventoryView> {
+  static const String _claveBD = '__BASE_DE_DATOS__';
+
   final TextEditingController _searchCtrl = TextEditingController();
   String _busqueda = '';
   bool _vistaCuadricula = false;
   bool _soloCopiaUnica = false;
-  String? _perfilActivo;
+  String? _perfilActivo; // null = Principal, _claveBD = Base de datos, o nombre de amigo
+
+  bool get _esBaseDeDatos => _perfilActivo == _claveBD;
 
   Map<String, int> get _invActual => _perfilActivo == null
       ? widget.inventario
-      : (widget.otrosInventarios[_perfilActivo] ?? {});
+      : _esBaseDeDatos
+          ? widget.inventario
+          : (widget.otrosInventarios[_perfilActivo] ?? {});
 
   bool get _esSoloLectura => widget.soloLectura || _perfilActivo != null;
 
@@ -2120,6 +2126,14 @@ class _InventoryViewState extends State<InventoryView> {
   }
 
   Future<void> _compartirInventario() async {
+    if (_esBaseDeDatos) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Cambia a Principal u otro perfil para compartir un inventario.'),
+        ),
+      );
+      return;
+    }
     try {
       final payload = {
         'version': 1,
@@ -2233,55 +2247,65 @@ class _InventoryViewState extends State<InventoryView> {
   Widget _construirListaExpansion(List<String> codigos) {
     return Column(
       children: codigos.map((codigo) {
-        final cantidad = _invActual[codigo]!;
+        final cantidad = _invActual[codigo] ?? 0;
+        final faltaEnBD = _esBaseDeDatos && cantidad == 0;
         final regla = _infoReglaCarta(codigo);
-        return ListTile(
-          dense: true,
-          leading: widget.miniaturaCarta(codigo),
-          title: Text(
-            widget.formatearCarta(codigo),
-            style: const TextStyle(fontWeight: FontWeight.w600),
-          ),
-          subtitle: regla != null
-              ? Text(
-                  regla.texto,
-                  style: TextStyle(
-                    color: regla.color,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                  ),
-                )
-              : null,
-          trailing: _soloCopiaUnica
-              ? const Icon(Icons.check_circle, color: Colors.green, size: 22)
-              : _esSoloLectura
-                  ? Text(
-                      'x$cantidad',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    )
-                  : Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.remove_circle_outline),
-                          onPressed: () => widget.onAjustarStock(codigo, -1),
-                        ),
-                        Text(
-                          'x$cantidad',
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.add_circle_outline),
-                          onPressed: () => widget.onAjustarStock(codigo, 1),
-                        ),
-                      ],
+
+        return Opacity(
+          opacity: faltaEnBD ? 0.45 : 1.0,
+          child: ListTile(
+            dense: true,
+            leading: widget.miniaturaCarta(codigo),
+            title: Text(
+              widget.formatearCarta(codigo),
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: regla != null
+                ? Text(
+                    regla.texto,
+                    style: TextStyle(
+                      color: regla.color,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
                     ),
+                  )
+                : null,
+            trailing: _soloCopiaUnica
+                ? Icon(
+                    cantidad > 0 ? Icons.check_circle : Icons.radio_button_unchecked,
+                    color: cantidad > 0 ? Colors.green : Colors.grey,
+                    size: 22,
+                  )
+                : _esSoloLectura
+                    ? Text(
+                        'x$cantidad',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: faltaEnBD ? Colors.grey : null,
+                        ),
+                      )
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.remove_circle_outline),
+                            onPressed: () => widget.onAjustarStock(codigo, -1),
+                          ),
+                          Text(
+                            'x$cantidad',
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.add_circle_outline),
+                            onPressed: () => widget.onAjustarStock(codigo, 1),
+                          ),
+                        ],
+                      ),
+          ),
         );
       }).toList(),
     );
@@ -2302,21 +2326,34 @@ class _InventoryViewState extends State<InventoryView> {
         itemCount: codigos.length,
         itemBuilder: (_, index) {
           final codigo = codigos[index];
-          final cantidad = _invActual[codigo]!;
+          final cantidad = _invActual[codigo] ?? 0;
+          final faltaEnBD = _esBaseDeDatos && cantidad == 0;
           final url = widget.catalogo[codigo]?['imagen'] as String?;
 
           return GestureDetector(
             onTap: () => widget.onVerCarta(codigo),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: url != null && url.isNotEmpty
-                      ? Image.network(
-                          url,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => Container(
+            child: Opacity(
+              opacity: faltaEnBD ? 0.35 : 1.0,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: url != null && url.isNotEmpty
+                        ? Image.network(
+                            url,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => Container(
+                              color: Colors.grey.shade800,
+                              alignment: Alignment.center,
+                              child: Text(
+                                codigo,
+                                style: const TextStyle(
+                                    color: Colors.white, fontSize: 10),
+                              ),
+                            ),
+                          )
+                        : Container(
                             color: Colors.grey.shade800,
                             alignment: Alignment.center,
                             child: Text(
@@ -2325,61 +2362,52 @@ class _InventoryViewState extends State<InventoryView> {
                                   color: Colors.white, fontSize: 10),
                             ),
                           ),
-                        )
-                      : Container(
-                          color: Colors.grey.shade800,
-                          alignment: Alignment.center,
-                          child: Text(
-                            codigo,
-                            style: const TextStyle(
-                                color: Colors.white, fontSize: 10),
+                  ),
+                  if (_infoReglaCarta(codigo) case final regla?)
+                    Positioned(
+                      left: 4,
+                      top: 4,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 5, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: regla.color.withAlpha(220),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          regla.corto,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 9,
                           ),
                         ),
-                ),
-                if (_infoReglaCarta(codigo) case final regla?)
-                  Positioned(
-                    left: 4,
-                    top: 4,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 5, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: regla.color.withAlpha(220),
-                        borderRadius: BorderRadius.circular(5),
                       ),
-                      child: Text(
-                        regla.corto,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 9,
+                    ),
+                  if (!_soloCopiaUnica && cantidad > 0)
+                    Positioned(
+                      right: 4,
+                      bottom: 4,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.black87,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Colors.white70, width: 1),
+                        ),
+                        child: Text(
+                          'x$cantidad',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                if (!_soloCopiaUnica)
-                  Positioned(
-                    right: 4,
-                    bottom: 4,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: Colors.black87,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: Colors.white70, width: 1),
-                      ),
-                      child: Text(
-                        'x$cantidad',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
+                ],
+              ),
             ),
           );
         },
@@ -2390,13 +2418,16 @@ class _InventoryViewState extends State<InventoryView> {
   @override
   Widget build(BuildContext context) {
     if (_perfilActivo != null &&
+        !_esBaseDeDatos &&
         !widget.otrosInventarios.containsKey(_perfilActivo)) {
       _perfilActivo = null;
     }
 
     final query = _busqueda.trim().toLowerCase();
+    final Iterable<String> fuenteCodigos =
+        _esBaseDeDatos ? widget.catalogo.keys : _invActual.keys;
 
-    final codigosFiltrados = _invActual.keys.where((codigo) {
+    final codigosFiltrados = fuenteCodigos.where((codigo) {
       if (query.isEmpty) return true;
       final nombre =
           (widget.catalogo[codigo]?['nombre'] as String? ?? '').toLowerCase();
@@ -2422,11 +2453,13 @@ class _InventoryViewState extends State<InventoryView> {
         title: Text(
           widget.tituloExterno != null
               ? '${widget.tituloExterno} ($totalCopias)'
-              : _perfilActivo != null
-                  ? '$_perfilActivo ($totalCopias)'
-                  : _soloCopiaUnica
-                      ? 'Colección ($totalUnicas únicas)'
-                      : 'Inventario ($totalCopias)',
+              : _esBaseDeDatos
+                  ? 'Base de datos (${widget.catalogo.length})'
+                  : _perfilActivo != null
+                      ? '$_perfilActivo ($totalCopias)'
+                      : _soloCopiaUnica
+                          ? 'Colección ($totalUnicas únicas)'
+                          : 'Inventario ($totalCopias)',
         ),
         actions: [
           IconButton(
@@ -2535,7 +2568,7 @@ class _InventoryViewState extends State<InventoryView> {
       ),
       body: Column(
         children: [
-          if (!widget.soloLectura && otrosNombres.isNotEmpty)
+          if (!widget.soloLectura)
             SizedBox(
               height: 48,
               child: ListView(
@@ -2546,6 +2579,16 @@ class _InventoryViewState extends State<InventoryView> {
                     label: const Text('Principal'),
                     selected: _perfilActivo == null,
                     onSelected: (_) => setState(() => _perfilActivo = null),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: ChoiceChip(
+                      avatar: const Icon(Icons.menu_book, size: 16),
+                      label: const Text('Base de datos'),
+                      selected: _esBaseDeDatos,
+                      onSelected: (_) =>
+                          setState(() => _perfilActivo = _claveBD),
+                    ),
                   ),
                   ...otrosNombres.map((nombre) => Padding(
                         padding: const EdgeInsets.only(left: 6),
@@ -2590,7 +2633,7 @@ class _InventoryViewState extends State<InventoryView> {
             ),
           ),
           Expanded(
-            child: _invActual.isEmpty
+            child: (!_esBaseDeDatos && _invActual.isEmpty)
                 ? const Center(child: Text('Este inventario está vacío.'))
                 : expansionesOrdenadas.isEmpty
                     ? const Center(
@@ -2604,15 +2647,25 @@ class _InventoryViewState extends State<InventoryView> {
                           final codigos = porExpansion[exp]!;
                           final copiasEnExp = codigos.fold(
                               0, (sum, c) => sum + (_invActual[c] ?? 0));
+                          final tengoUnicasEnExp = codigos
+                              .where((c) => (_invActual[c] ?? 0) > 0)
+                              .length;
                           final totalCatalogoExp = _totalCartasEnCatalogo(exp);
 
-                          final subtitulo = _soloCopiaUnica
-                              ? '${codigos.length}${totalCatalogoExp > 0 ? ' / $totalCatalogoExp' : ''} únicas'
-                              : '$copiasEnExp cartas (${codigos.length} únicas)';
+                          final subtitulo = _esBaseDeDatos
+                              ? 'Tienes $tengoUnicasEnExp / ${codigos.length} cartas'
+                              : _soloCopiaUnica
+                                  ? '${codigos.length}${totalCatalogoExp > 0 ? ' / $totalCatalogoExp' : ''} únicas'
+                                  : '$copiasEnExp cartas (${codigos.length} únicas)';
+
+                          final expandirAuto = query.isNotEmpty &&
+                              (!_esBaseDeDatos ||
+                                  codigosFiltrados.length <= 60);
 
                           return ExpansionTile(
-                            key: ValueKey('exp_${_perfilActivo}_${exp}_$query'),
-                            initiallyExpanded: query.isNotEmpty,
+                            key: ValueKey(
+                                'exp_${_perfilActivo}_${exp}_$expandirAuto'),
+                            initiallyExpanded: expandirAuto,
                             title: Text(
                               exp,
                               style: const TextStyle(
