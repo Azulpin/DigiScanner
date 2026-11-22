@@ -6,6 +6,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:file_picker/file_picker.dart';
 
 late List<CameraDescription> _cameras;
 
@@ -18,6 +23,7 @@ Future<void> main() async {
     home: const DigimonHomeShell(),
   ));
 }
+const _fileChannel = MethodChannel('digimon_scanner/file_intent');
 
 class DigimonHomeShell extends StatefulWidget {
   const DigimonHomeShell({super.key});
@@ -31,12 +37,13 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
 
   Map<String, dynamic> _catalogo = {};
   Map<String, Map<String, int>> _decks = {}; // { "Mi Mazo": { "BT2-053": 4 } }
+  Map<String, Map<String, int>> _deckStats = {}; // { "Mi Mazo": { "w": 2, "l": 1 } }
   Map<String, int> _inventario = {}; // { "BT2-053": 12 }
 
   @override
   void initState() {
     super.initState();
-    _cargarTodo();
+    _cargarTodo().then((_) => _configurarReceptorArchivos());
   }
 
   Future<void> _cargarTodo() async {
@@ -44,6 +51,7 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
     final prefs = await SharedPreferences.getInstance();
 
     final decksRaw = prefs.getString('decks_guardados');
+    final statsRaw = prefs.getString('decks_stats');
     final invRaw = prefs.getString('inventario_guardado');
 
     final Map<String, Map<String, int>> decksCargados = {};
@@ -54,6 +62,14 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
       });
     }
 
+    final Map<String, Map<String, int>> statsCargados = {};
+    if (statsRaw != null) {
+      final decoded = jsonDecode(statsRaw) as Map<String, dynamic>;
+      decoded.forEach((nombre, st) {
+        statsCargados[nombre] = Map<String, int>.from(st as Map);
+      });
+    }
+
     final Map<String, int> invCargado =
         invRaw != null ? Map<String, int>.from(jsonDecode(invRaw) as Map) : {};
 
@@ -61,28 +77,255 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
       setState(() {
         _catalogo = jsonDecode(jsonString) as Map<String, dynamic>;
         _decks = decksCargados;
+        _deckStats = statsCargados;
         _inventario = invCargado;
       });
+    }
+  }
+
+  void _configurarReceptorArchivos() {
+    // Si la app ya estaba abierta en segundo plano
+    _fileChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onFileOpened' && call.arguments is String) {
+        _procesarJsonExterno(call.arguments as String);
+      }
+    });
+
+    // Si la app se abrió desde cero al tocar el archivo en WhatsApp
+    _fileChannel.invokeMethod<String>('getInitialFile').then((contenido) {
+      if (contenido != null && contenido.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _procesarJsonExterno(contenido);
+        });
+      }
+    });
+  }
+
+  Future<void> _procesarJsonExterno(String contenido) async {
+    try {
+      final data = jsonDecode(contenido) as Map<String, dynamic>;
+      final tipo = data['tipo'];
+
+      if (tipo == 'inventario') {
+        final invExterno =
+            Map<String, int>.from(data['inventario'] as Map? ?? {});
+        if (!mounted) return;
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => InventoryView(
+              inventario: invExterno,
+              catalogo: _catalogo,
+              formatearCarta: _formatearCarta,
+              miniaturaCarta: _miniaturaCarta,
+              onVerCarta: _mostrarBurbujaCarta,
+              onAjustarStock: (_, __) {},
+              soloLectura: true,
+              tituloExterno: 'Inventario compartido',
+            ),
+          ),
+        );
+      } else if (tipo == 'backup') {
+        if (!mounted) return;
+        final confirmar = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Restaurar respaldo'),
+            content: const Text(
+              'Se ha detectado un archivo de respaldo. ¿Quieres reemplazar tus decks, estadísticas e inventario actuales?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Restaurar'),
+              ),
+            ],
+          ),
+        );
+        if (confirmar != true) return;
+
+        final Map<String, Map<String, int>> nuevosDecks = {};
+        (data['decks'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
+          nuevosDecks[k] = Map<String, int>.from(v as Map);
+        });
+        final Map<String, Map<String, int>> nuevosStats = {};
+        (data['deckStats'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
+          nuevosStats[k] = Map<String, int>.from(v as Map);
+        });
+        final Map<String, int> nuevoInv =
+            Map<String, int>.from(data['inventario'] as Map? ?? {});
+
+        setState(() {
+          _decks = nuevosDecks;
+          _deckStats = nuevosStats;
+          _inventario = nuevoInv;
+        });
+        await _guardarDecksEnDisco();
+        await _guardarInventarioEnDisco();
+
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Respaldo restaurado correctamente')),
+          );
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('El archivo no es un JSON válido de Digimon Scanner.'),
+          ),
+        );
+      }
     }
   }
 
   Future<void> _guardarDecksEnDisco() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('decks_guardados', jsonEncode(_decks));
+    await prefs.setString('decks_stats', jsonEncode(_deckStats));
   }
 
   Future<void> _guardarInventarioEnDisco() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('inventario_guardado', jsonEncode(_inventario));
   }
+  Future<void> _exportarRespaldoCompleto() async {
+      try {
+        final backup = {
+          'version': 1,
+          'tipo': 'backup',
+          'fecha': DateTime.now().toIso8601String(),
+          'decks': _decks,
+          'deckStats': _deckStats,
+          'inventario': _inventario,
+        };
 
-  void _guardarNuevoDeck(String nombre, Map<String, int> cartas) {
-    setState(() => _decks[nombre] = Map<String, int>.from(cartas));
+        final dir = await getTemporaryDirectory();
+        final fecha = DateTime.now().toIso8601String().substring(0, 10);
+        final file = File('${dir.path}/digimon_respaldo_$fecha.json');
+        await file.writeAsString(jsonEncode(backup));
+
+        await Share.shareXFiles(
+          [XFile(file.path)],
+          text: 'Respaldo completo Digimon Scanner ($fecha)',
+        );
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Error al crear respaldo: $e')),
+          );
+        }
+      }
+    }
+
+    Future<void> _importarRespaldoCompleto() async {
+      try {
+        final picked = await FilePicker.pickFile(
+         type: FileType.custom,
+         allowedExtensions: ['json'],
+        );
+        if (picked == null) return;
+
+        final contenido = utf8.decode(await picked.readAsBytes());
+        final data = jsonDecode(contenido) as Map<String, dynamic>;
+
+        if (data['tipo'] != 'backup') {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Este archivo no es un respaldo completo.'),
+              ),
+            );
+          }
+          return;
+        }
+
+        if (!mounted) return;
+        final confirmar = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Restaurar respaldo'),
+            content: const Text(
+              'Esto reemplazará tus decks, estadísticas e inventario actuales por los del archivo. ¿Continuar?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Restaurar'),
+              ),
+            ],
+          ),
+        );
+
+        if (confirmar != true) return;
+
+        final Map<String, Map<String, int>> nuevosDecks = {};
+        (data['decks'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
+          nuevosDecks[k] = Map<String, int>.from(v as Map);
+        });
+
+        final Map<String, Map<String, int>> nuevosStats = {};
+        (data['deckStats'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
+          nuevosStats[k] = Map<String, int>.from(v as Map);
+        });
+
+        final Map<String, int> nuevoInv =
+            Map<String, int>.from(data['inventario'] as Map? ?? {});
+
+        setState(() {
+          _decks = nuevosDecks;
+          _deckStats = nuevosStats;
+          _inventario = nuevoInv;
+        });
+        await _guardarDecksEnDisco();
+        await _guardarInventarioEnDisco();
+
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Respaldo restaurado correctamente')),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Error al leer el respaldo: $e')),
+          );
+        }
+      }
+    }
+
+  void _guardarDeck(String nombre, Map<String, int> cartas) {
+    setState(() {
+      _decks[nombre] = Map<String, int>.from(cartas);
+      _deckStats.putIfAbsent(nombre, () => {'w': 0, 'l': 0});
+    });
+    _guardarDecksEnDisco();
+  }
+
+  void _actualizarStatsDeck(String nombre, int wins, int losses) {
+    setState(() {
+      _deckStats[nombre] = {
+        'w': wins.clamp(0, 9999),
+        'l': losses.clamp(0, 9999),
+      };
+    });
     _guardarDecksEnDisco();
   }
 
   void _eliminarDeck(String nombre) {
-    setState(() => _decks.remove(nombre));
+    setState(() {
+      _decks.remove(nombre);
+      _deckStats.remove(nombre);
+    });
     _guardarDecksEnDisco();
   }
 
@@ -113,20 +356,117 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
     return '${info['nombre']} $codigo ${info['rareza']}';
   }
 
+  int _maxCopiasCarta(String codigo) {
+    final max = _catalogo[codigo]?['max_copias'];
+    return (max is int) ? max : 4;
+  }
+
+    void _mostrarBurbujaCarta(String codigo) {
+        final url = _catalogo[codigo]?['imagen'] as String?;
+        final titulo = _formatearCarta(codigo);
+
+        showDialog(
+          context: context,
+          builder: (ctx) {
+            final size = MediaQuery.sizeOf(ctx);
+            return Dialog(
+              backgroundColor: Colors.transparent,
+              insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.black87,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      titulo,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Flexible(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: InteractiveViewer(
+                        minScale: 1.0,
+                        maxScale: 4.0,
+                        child: url != null && url.isNotEmpty
+                            ? Image.network(
+                                url,
+                                width: size.width * 0.92,
+                                height: size.height * 0.72,
+                                fit: BoxFit.contain,
+                                loadingBuilder: (_, child, progress) {
+                                  if (progress == null) return child;
+                                  return SizedBox(
+                                    width: size.width * 0.92,
+                                    height: size.height * 0.5,
+                                    child: const Center(
+                                        child: CircularProgressIndicator()),
+                                  );
+                                },
+                                errorBuilder: (_, __, ___) => Container(
+                                  height: 360,
+                                  width: 260,
+                                  color: Colors.grey.shade900,
+                                  alignment: Alignment.center,
+                                  child: Text(
+                                    'Sin imagen\n$codigo',
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(color: Colors.white),
+                                  ),
+                                ),
+                              )
+                            : Container(
+                                height: 360,
+                                width: 260,
+                                color: Colors.grey.shade900,
+                                alignment: Alignment.center,
+                                child: Text(
+                                  codigo,
+                                  style: const TextStyle(color: Colors.white),
+                                ),
+                              ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton.tonalIcon(
+                    onPressed: () => Navigator.pop(ctx),
+                    icon: const Icon(Icons.close),
+                    label: const Text('Cerrar'),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      }
+
   Widget _miniaturaCarta(String codigo) {
     final url = _catalogo[codigo]?['imagen'] as String?;
-    if (url == null || url.isEmpty) {
-      return const Icon(Icons.style, size: 32);
-    }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(4),
-      child: Image.network(
-        url,
-        width: 36,
-        height: 50,
-        fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => const Icon(Icons.style, size: 32),
-      ),
+    return GestureDetector(
+      onTap: () => _mostrarBurbujaCarta(codigo),
+      child: url == null || url.isEmpty
+          ? const Icon(Icons.style, size: 32)
+          : ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: Image.network(
+                url,
+                width: 36,
+                height: 50,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const Icon(Icons.style, size: 32),
+              ),
+            ),
     );
   }
 
@@ -141,14 +481,21 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
           esModoInventario: false,
           formatearCarta: _formatearCarta,
           miniaturaCarta: _miniaturaCarta,
-          onGuardarDeck: _guardarNuevoDeck,
+          maxCopiasCarta: _maxCopiasCarta,
+          onGuardarDeck: _guardarDeck,
         );
         break;
       case 1:
         vistaActual = DecksView(
           decks: _decks,
+          deckStats: _deckStats,
+          catalogo: _catalogo,
           formatearCarta: _formatearCarta,
           miniaturaCarta: _miniaturaCarta,
+          maxCopiasCarta: _maxCopiasCarta,
+          onVerCarta: _mostrarBurbujaCarta,
+          onActualizarDeck: _guardarDeck,
+          onActualizarStats: _actualizarStatsDeck,
           onEliminarDeck: _eliminarDeck,
         );
         break;
@@ -158,16 +505,21 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
           esModoInventario: true,
           formatearCarta: _formatearCarta,
           miniaturaCarta: _miniaturaCarta,
+          maxCopiasCarta: _maxCopiasCarta,
           onSumarInventario: _sumarAlInventario,
         );
         break;
       default:
-        vistaActual = InventoryView(
-          inventario: _inventario,
-          formatearCarta: _formatearCarta,
-          miniaturaCarta: _miniaturaCarta,
-          onAjustarStock: _ajustarStockInventario,
-        );
+              vistaActual = InventoryView(
+                inventario: _inventario,
+                catalogo: _catalogo,
+                formatearCarta: _formatearCarta,
+                miniaturaCarta: _miniaturaCarta,
+                onVerCarta: _mostrarBurbujaCarta,
+                onAjustarStock: _ajustarStockInventario,
+                onExportarRespaldo: _exportarRespaldoCompleto,
+                onImportarRespaldo: _importarRespaldoCompleto,
+              );
     }
 
     return Scaffold(
@@ -199,12 +551,13 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
 }
 
 // ============================================================================
-// MODOS 1 y 3: ESCÁNER (DECK CON LÍMITE 4 / INVENTARIO SIN LÍMITE)
+// MODOS 1 y 3: ESCÁNER (DECK CON LÍMITE DINÁMICO / INVENTARIO SIN LÍMITE)
 // ============================================================================
 class ScannerView extends StatefulWidget {
   final bool esModoInventario;
   final String Function(String) formatearCarta;
   final Widget Function(String) miniaturaCarta;
+  final int Function(String) maxCopiasCarta;
   final void Function(String nombre, Map<String, int> cartas)? onGuardarDeck;
   final void Function(Map<String, int> cartas)? onSumarInventario;
 
@@ -213,6 +566,7 @@ class ScannerView extends StatefulWidget {
     required this.esModoInventario,
     required this.formatearCarta,
     required this.miniaturaCarta,
+    required this.maxCopiasCarta,
     this.onGuardarDeck,
     this.onSumarInventario,
   });
@@ -384,11 +738,16 @@ class _ScannerViewState extends State<ScannerView> {
             _framesEstables[codigo] = 0;
 
             final actual = _escaneadas[codigo] ?? 0;
-            // En modo Deck aplicamos límite de 4; en Inventario sin límite
-            final nuevoTotal = widget.esModoInventario
-                ? actual + cantidad
-                : (actual + cantidad).clamp(0, 4);
+            final limite = widget.esModoInventario
+                ? 9999
+                : widget.maxCopiasCarta(codigo);
 
+            if (limite == 0) {
+              detectadasAhora.add('⛔ PROHIBIDA: $codigo');
+              return;
+            }
+
+            final nuevoTotal = (actual + cantidad).clamp(0, limite);
             final sumadas = nuevoTotal - actual;
             if (sumadas > 0) {
               _escaneadas[codigo] = nuevoTotal;
@@ -411,9 +770,9 @@ class _ScannerViewState extends State<ScannerView> {
   void _ajustarCantidadManual(String codigo, int delta) {
     setState(() {
       final actual = _escaneadas[codigo] ?? 0;
-      final nuevo = widget.esModoInventario
-          ? actual + delta
-          : (actual + delta).clamp(0, 4);
+      final limite =
+          widget.esModoInventario ? 9999 : widget.maxCopiasCarta(codigo);
+      final nuevo = (actual + delta).clamp(0, limite);
       if (nuevo <= 0) {
         _escaneadas.remove(codigo);
       } else {
@@ -437,7 +796,6 @@ class _ScannerViewState extends State<ScannerView> {
       return;
     }
 
-    // Modo Deck: pedimos nombre del mazo
     setState(() => _isScanning = false);
     final controladorNombre = TextEditingController();
     final nombre = await showDialog<String>(
@@ -447,7 +805,7 @@ class _ScannerViewState extends State<ScannerView> {
         content: TextField(
           controller: controladorNombre,
           autofocus: true,
-          decoration: const InputDecoration(hintText: 'Ej: Diaboromon BT2'),
+          decoration: const InputDecoration(hintText: 'Ej: Eater Specie'),
         ),
         actions: [
           TextButton(
@@ -611,7 +969,9 @@ class _ScannerViewState extends State<ScannerView> {
             flex: 2,
             child: ListView(
               children: _escaneadas.entries.map((e) {
-                final alLimite = !widget.esModoInventario && e.value >= 4;
+                final maxCopias = widget.maxCopiasCarta(e.key);
+                final alLimite =
+                    !widget.esModoInventario && e.value >= maxCopias;
                 return ListTile(
                   leading: widget.miniaturaCarta(e.key),
                   title: Text(
@@ -653,81 +1013,54 @@ class _ScannerViewState extends State<ScannerView> {
 }
 
 // ============================================================================
-// MODO 2: VER DECKS
+// MODO 2: VER DECKS (SEPARACIÓN DIGI-EGG, WR, EDITAR DECK Y CUADRÍCULA)
 // ============================================================================
 class DecksView extends StatelessWidget {
   final Map<String, Map<String, int>> decks;
+  final Map<String, Map<String, int>> deckStats;
+  final Map<String, dynamic> catalogo;
   final String Function(String) formatearCarta;
   final Widget Function(String) miniaturaCarta;
+  final int Function(String) maxCopiasCarta;
+  final void Function(String codigo) onVerCarta;
+  final void Function(String nombre, Map<String, int> cartas) onActualizarDeck;
+  final void Function(String nombre, int wins, int losses) onActualizarStats;
   final void Function(String nombre) onEliminarDeck;
 
   const DecksView({
     super.key,
     required this.decks,
+    required this.deckStats,
+    required this.catalogo,
     required this.formatearCarta,
     required this.miniaturaCarta,
+    required this.maxCopiasCarta,
+    required this.onVerCarta,
+    required this.onActualizarDeck,
+    required this.onActualizarStats,
     required this.onEliminarDeck,
   });
 
-  void _abrirDetalleDeck(
-      BuildContext context, String nombre, Map<String, int> cartas) {
-    final codigosOrdenados = cartas.keys.toList()..sort();
-    final total = cartas.values.fold(0, (a, b) => a + b);
+  void _abrirDetalleDeck(BuildContext context, String nombre) {
+    final cartas = decks[nombre] ?? {};
+    final stats = deckStats[nombre] ?? {'w': 0, 'l': 0};
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (_) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.75,
-        builder: (_, scrollController) => Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      '$nombre ($total cartas)',
-                      style: const TextStyle(
-                          fontSize: 18, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Compartir (próximamente)',
-                    icon: const Icon(Icons.share),
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                            content:
-                                Text('Función de compartir próximamente')),
-                      );
-                    },
-                  ),
-                ],
-              ),
-              const Divider(),
-              Expanded(
-                child: ListView.builder(
-                  controller: scrollController,
-                  itemCount: codigosOrdenados.length,
-                  itemBuilder: (_, i) {
-                    final codigo = codigosOrdenados[i];
-                    return ListTile(
-                      dense: true,
-                      leading: miniaturaCarta(codigo),
-                      title: Text(formatearCarta(codigo)),
-                      trailing: Text('x${cartas[codigo]}',
-                          style: const TextStyle(
-                              fontWeight: FontWeight.bold, fontSize: 16)),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
+      builder: (_) => DeckDetailSheet(
+        nombre: nombre,
+        cartasIniciales: cartas,
+        winsIniciales: stats['w'] ?? 0,
+        lossesIniciales: stats['l'] ?? 0,
+        catalogo: catalogo,
+        formatearCarta: formatearCarta,
+        miniaturaCarta: miniaturaCarta,
+        maxCopiasCarta: maxCopiasCarta,
+        onVerCarta: onVerCarta,
+        onActualizarDeck: (nuevasCartas) =>
+            onActualizarDeck(nombre, nuevasCartas),
+        onActualizarStats: (w, l) => onActualizarStats(nombre, w, l),
       ),
     );
   }
@@ -746,13 +1079,18 @@ class DecksView extends StatelessWidget {
                 final nombre = nombres[index];
                 final cartas = decks[nombre]!;
                 final total = cartas.values.fold(0, (a, b) => a + b);
+                final st = deckStats[nombre] ?? {'w': 0, 'l': 0};
+                final w = st['w'] ?? 0;
+                final l = st['l'] ?? 0;
+                final partidas = w + l;
+                final wr = partidas == 0 ? 0 : ((w / partidas) * 100).round();
 
                 return ListTile(
                   leading: const Icon(Icons.style),
                   title: Text(nombre,
                       style: const TextStyle(fontWeight: FontWeight.bold)),
-                  subtitle: Text('$total cartas'),
-                  onTap: () => _abrirDetalleDeck(context, nombre, cartas),
+                  subtitle: Text('$total cartas • ${w}V - ${l}D ($wr% WR)'),
+                  onTap: () => _abrirDetalleDeck(context, nombre),
                   trailing: IconButton(
                     icon: const Icon(Icons.delete_outline),
                     onPressed: () => onEliminarDeck(nombre),
@@ -764,76 +1102,1030 @@ class DecksView extends StatelessWidget {
   }
 }
 
-// ============================================================================
-// MODO 4: VER INVENTARIO (CLASIFICADO POR CÓDIGO)
-// ============================================================================
-class InventoryView extends StatelessWidget {
-  final Map<String, int> inventario;
+class DeckDetailSheet extends StatefulWidget {
+  final String nombre;
+  final Map<String, int> cartasIniciales;
+  final int winsIniciales;
+  final int lossesIniciales;
+  final Map<String, dynamic> catalogo;
   final String Function(String) formatearCarta;
   final Widget Function(String) miniaturaCarta;
-  final void Function(String codigo, int delta) onAjustarStock;
+  final int Function(String) maxCopiasCarta;
+  final void Function(String codigo) onVerCarta;
+  final void Function(Map<String, int> cartas) onActualizarDeck;
+  final void Function(int wins, int losses) onActualizarStats;
 
-  const InventoryView({
+  const DeckDetailSheet({
     super.key,
-    required this.inventario,
+    required this.nombre,
+    required this.cartasIniciales,
+    required this.winsIniciales,
+    required this.lossesIniciales,
+    required this.catalogo,
     required this.formatearCarta,
     required this.miniaturaCarta,
-    required this.onAjustarStock,
+    required this.maxCopiasCarta,
+    required this.onVerCarta,
+    required this.onActualizarDeck,
+    required this.onActualizarStats,
   });
 
   @override
-  Widget build(BuildContext context) {
-    final codigosOrdenados = inventario.keys.toList()..sort();
-    final total = inventario.values.fold(0, (a, b) => a + b);
+  State<DeckDetailSheet> createState() => _DeckDetailSheetState();
+}
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text('Inventario ($total cartas)'),
+class _DeckDetailSheetState extends State<DeckDetailSheet> {
+  late Map<String, int> _cartas;
+  late int _wins;
+  late int _losses;
+
+  bool _vistaCuadricula = false;
+  bool _modoEdicion = false;
+  final GlobalKey _mosaicoKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _cartas = Map<String, int>.from(widget.cartasIniciales);
+    _wins = widget.winsIniciales;
+    _losses = widget.lossesIniciales;
+  }
+
+  bool _esDigiEgg(String codigo) {
+    final tipo =
+        (widget.catalogo[codigo]?['tipo'] as String? ?? '').toLowerCase();
+    return tipo == 'digi-egg';
+  }
+
+  Future<void> _compartirComoCodigo() async {
+    final codigos = _cartas.keys.toList()..sort();
+    final digiEggs = codigos.where(_esDigiEgg).toList();
+    final mainDeck = codigos.where((c) => !_esDigiEgg(c)).toList();
+
+    final buffer = StringBuffer();
+    buffer.writeln('// Digimon Deck: ${widget.nombre}');
+    if (digiEggs.isNotEmpty) {
+      buffer.writeln('# Digi-Egg');
+      for (final c in digiEggs) {
+        buffer.writeln('${_cartas[c]} $c');
+      }
+    }
+    if (mainDeck.isNotEmpty) {
+      buffer.writeln('# Main Deck');
+      for (final c in mainDeck) {
+        buffer.writeln('${_cartas[c]} $c');
+      }
+    }
+
+    await Share.share(
+      buffer.toString().trim(),
+      subject: 'Deck Digimon: ${widget.nombre}',
+    );
+  }
+
+  Future<void> _compartirComoMosaico() async {
+    // Si estaba en modo lista o edición, cambiamos al mosaico para capturarlo
+    if (!_vistaCuadricula || _modoEdicion) {
+      setState(() {
+        _modoEdicion = false;
+        _vistaCuadricula = true;
+      });
+      await Future.delayed(const Duration(milliseconds: 350));
+    }
+
+    try {
+      final boundary = _mosaicoKey.currentContext?.findRenderObject()
+          as RenderRepaintBoundary?;
+      if (boundary == null) return;
+
+      final ui.Image image = await boundary.toImage(pixelRatio: 2.5);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (byteData == null) return;
+
+      final dir = await getTemporaryDirectory();
+      final nombreLimpio =
+          widget.nombre.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+      final file = File('${dir.path}/deck_$nombreLimpio.png');
+      await file.writeAsBytes(byteData.buffer.asUint8List());
+
+      await Share.shareXFiles(
+        [XFile(file.path)],
+        text: 'Deck Digimon: ${widget.nombre}',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al generar la imagen: $e')),
+        );
+      }
+    }
+  }
+
+  void _mostrarOpcionesCompartir() {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.code),
+              title: const Text('Compartir como código'),
+              subtitle: const Text('Texto listo para importar en la app'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _compartirComoCodigo();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.grid_view),
+              title: const Text('Compartir como mosaico (imagen)'),
+              subtitle: const Text('PNG visual con Digi-Egg y Main Deck'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _compartirComoMosaico();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmarResultado(bool esVictoria) async {
+    final confirmado = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(esVictoria ? 'Registrar Victoria' : 'Registrar Derrota'),
+        content: Text(
+          esVictoria
+              ? '¿Añadir +1 victoria al deck "${widget.nombre}"?'
+              : '¿Añadir +1 derrota al deck "${widget.nombre}"?',
+        ),
         actions: [
-          IconButton(
-            tooltip: 'Compartir inventario (próximamente)',
-            icon: const Icon(Icons.share),
-            onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                    content: Text('Función de compartir próximamente')),
-              );
-            },
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Confirmar'),
           ),
         ],
       ),
-      body: codigosOrdenados.isEmpty
-          ? const Center(child: Text('Tu inventario está vacío.'))
-          : ListView.builder(
-              itemCount: codigosOrdenados.length,
-              itemBuilder: (_, index) {
-                final codigo = codigosOrdenados[index];
-                final cantidad = inventario[codigo]!;
-                return ListTile(
-                  leading: miniaturaCarta(codigo),
-                  title: Text(
-                    formatearCarta(codigo),
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+    );
+
+    if (confirmado == true) {
+      setState(() {
+        if (esVictoria) {
+          _wins++;
+        } else {
+          _losses++;
+        }
+      });
+      widget.onActualizarStats(_wins, _losses);
+    }
+  }
+
+  void _ajustarCarta(String codigo, int delta) {
+    setState(() {
+      final actual = _cartas[codigo] ?? 0;
+      final limite = widget.maxCopiasCarta(codigo);
+      final nuevo = (actual + delta).clamp(0, limite);
+      if (nuevo <= 0) {
+        _cartas.remove(codigo);
+      } else {
+        _cartas[codigo] = nuevo;
+      }
+    });
+    widget.onActualizarDeck(_cartas);
+  }
+
+  Future<void> _dialogoAnadirCartaManual() async {
+    final ctrl = TextEditingController();
+    final codigo = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Añadir carta por código'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textCapitalization: TextCapitalization.characters,
+          decoration: const InputDecoration(hintText: 'Ej: BT2-053'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(ctx, ctrl.text.trim().toUpperCase()),
+            child: const Text('Añadir'),
+          ),
+        ],
+      ),
+    );
+
+    if (codigo != null && codigo.isNotEmpty) {
+      final max = widget.maxCopiasCarta(codigo);
+      if (max == 0) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('$codigo está prohibida en torneo')),
+          );
+        }
+        return;
+      }
+      _ajustarCarta(codigo, 1);
+    }
+  }
+
+  Widget _panelWinRate() {
+    final partidas = _wins + _losses;
+    final wr = partidas == 0 ? 0 : ((_wins / partidas) * 100).round();
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: _modoEdicion
+          ? Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                Row(
+                  children: [
+                    const Text('V: ',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                    IconButton(
+                      icon: const Icon(Icons.remove_circle_outline, size: 20),
+                      onPressed: _wins > 0
+                          ? () {
+                              setState(() => _wins--);
+                              widget.onActualizarStats(_wins, _losses);
+                            }
+                          : null,
+                    ),
+                    Text('$_wins',
+                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                    IconButton(
+                      icon: const Icon(Icons.add_circle_outline, size: 20),
+                      onPressed: () {
+                        setState(() => _wins++);
+                        widget.onActualizarStats(_wins, _losses);
+                      },
+                    ),
+                  ],
+                ),
+                Row(
+                  children: [
+                    const Text('D: ',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                    IconButton(
+                      icon: const Icon(Icons.remove_circle_outline, size: 20),
+                      onPressed: _losses > 0
+                          ? () {
+                              setState(() => _losses--);
+                              widget.onActualizarStats(_wins, _losses);
+                            }
+                          : null,
+                    ),
+                    Text('$_losses',
+                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                    IconButton(
+                      icon: const Icon(Icons.add_circle_outline, size: 20),
+                      onPressed: () {
+                        setState(() => _losses++);
+                        widget.onActualizarStats(_wins, _losses);
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${_wins}V - ${_losses}D  ($wr% WR)',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, fontSize: 15),
                   ),
-                  trailing: Row(
+                ),
+                FilledButton.tonal(
+                  onPressed: () => _confirmarResultado(true),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.green.withAlpha(45),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  child: const Text('+ Victoria'),
+                ),
+                const SizedBox(width: 6),
+                FilledButton.tonal(
+                  onPressed: () => _confirmarResultado(false),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.red.withAlpha(45),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  child: const Text('+ Derrota'),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _construirSeccionLista(String titulo, List<String> codigos) {
+    final total = codigos.fold(0, (sum, c) => sum + (_cartas[c] ?? 0));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Text(
+            '$titulo ($total)',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+        ),
+        ...codigos.map((codigo) {
+          final cantidad = _cartas[codigo]!;
+          final max = widget.maxCopiasCarta(codigo);
+          return ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: widget.miniaturaCarta(codigo),
+            title: Text(widget.formatearCarta(codigo)),
+            subtitle: max == 1
+                ? const Text('Limitada a 1',
+                    style: TextStyle(color: Colors.orange, fontSize: 12))
+                : max > 4
+                    ? Text('Hasta $max copias',
+                        style:
+                            const TextStyle(color: Colors.blue, fontSize: 12))
+                    : null,
+            trailing: _modoEdicion
+                ? Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       IconButton(
                         icon: const Icon(Icons.remove_circle_outline),
-                        onPressed: () => onAjustarStock(codigo, -1),
+                        onPressed: () => _ajustarCarta(codigo, -1),
                       ),
                       Text('x$cantidad',
                           style: const TextStyle(
-                              fontSize: 16, fontWeight: FontWeight.bold)),
+                              fontWeight: FontWeight.bold, fontSize: 15)),
                       IconButton(
                         icon: const Icon(Icons.add_circle_outline),
-                        onPressed: () => onAjustarStock(codigo, 1),
+                        onPressed: cantidad >= max
+                            ? null
+                            : () => _ajustarCarta(codigo, 1),
                       ),
                     ],
+                  )
+                : Text('x$cantidad',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, fontSize: 16)),
+          );
+        }),
+      ],
+    );
+  }
+
+  Widget _construirSeccionCuadricula(String titulo, List<String> codigos) {
+    final total = codigos.fold(0, (sum, c) => sum + (_cartas[c] ?? 0));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Text(
+            '$titulo ($total)',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+        ),
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 4,
+            crossAxisSpacing: 6,
+            mainAxisSpacing: 6,
+            childAspectRatio: 0.71,
+          ),
+          itemCount: codigos.length,
+          itemBuilder: (_, index) {
+            final codigo = codigos[index];
+            final cantidad = _cartas[codigo]!;
+            final url = widget.catalogo[codigo]?['imagen'] as String?;
+
+            return GestureDetector(
+              onTap: () => widget.onVerCarta(codigo),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: url != null && url.isNotEmpty
+                        ? Image.network(
+                            url,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => Container(
+                              color: Colors.grey.shade800,
+                              alignment: Alignment.center,
+                              child: Text(codigo,
+                                  style: const TextStyle(
+                                      color: Colors.white, fontSize: 10)),
+                            ),
+                          )
+                        : Container(
+                            color: Colors.grey.shade800,
+                            alignment: Alignment.center,
+                            child: Text(codigo,
+                                style: const TextStyle(
+                                    color: Colors.white, fontSize: 10)),
+                          ),
                   ),
-                );
-              },
+                  Positioned(
+                    right: 4,
+                    bottom: 4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.black87,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: Colors.white70, width: 1),
+                      ),
+                      child: Text(
+                        'x$cantidad',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final codigos = _cartas.keys.toList()..sort();
+    final digiEggs = codigos.where(_esDigiEgg).toList();
+    final mainDeck = codigos.where((c) => !_esDigiEgg(c)).toList();
+
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.85,
+      maxChildSize: 0.95,
+      builder: (_, scrollController) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    widget.nombre,
+                    style: const TextStyle(
+                        fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                IconButton(
+                  tooltip: _modoEdicion ? 'Terminar edición' : 'Modificar deck',
+                  icon: Icon(_modoEdicion ? Icons.check : Icons.edit),
+                  onPressed: () => setState(() {
+                    _modoEdicion = !_modoEdicion;
+                    if (_modoEdicion) _vistaCuadricula = false;
+                  }),
+                ),
+                if (!_modoEdicion)
+                  IconButton(
+                    tooltip: _vistaCuadricula ? 'Ver lista' : 'Ver cuadrícula',
+                    icon: Icon(_vistaCuadricula ? Icons.list : Icons.grid_view),
+                    onPressed: () =>
+                        setState(() => _vistaCuadricula = !_vistaCuadricula),
+                  ),
+                IconButton(
+                  tooltip: 'Compartir deck',
+                  icon: const Icon(Icons.share),
+                  onPressed: _mostrarOpcionesCompartir,
+                ),
+              ],
             ),
+            const SizedBox(height: 6),
+            _panelWinRate(),
+            if (_modoEdicion) ...[
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: _dialogoAnadirCartaManual,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Añadir carta por código'),
+                ),
+              ),
+            ],
+            const Divider(),
+            Expanded(
+              child: SingleChildScrollView(
+                controller: scrollController,
+                child: _vistaCuadricula
+                    ? RepaintBoundary(
+                        key: _mosaicoKey,
+                        child: Container(
+                          color: Theme.of(context).scaffoldBackgroundColor,
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                widget.nombre,
+                                style: const TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              if (digiEggs.isNotEmpty)
+                                _construirSeccionCuadricula('Digi-Egg', digiEggs),
+                              if (mainDeck.isNotEmpty)
+                                _construirSeccionCuadricula('Main Deck', mainDeck),
+                            ],
+                          ),
+                        ),
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (digiEggs.isNotEmpty)
+                            _construirSeccionLista('Digi-Egg', digiEggs),
+                          if (mainDeck.isNotEmpty)
+                            _construirSeccionLista('Main Deck', mainDeck),
+                        ],
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
+
+// ============================================================================
+// MODO 4: VER INVENTARIO (EXPANSIONES COLAPSABLES, BUSCADOR, COLECCIÓN Y GRID)
+// ============================================================================
+    class InventoryView extends StatefulWidget {
+      final Map<String, int> inventario;
+      final Map<String, dynamic> catalogo;
+      final String Function(String) formatearCarta;
+      final Widget Function(String) miniaturaCarta;
+      final void Function(String codigo) onVerCarta;
+      final void Function(String codigo, int delta) onAjustarStock;
+      final VoidCallback? onExportarRespaldo;
+      final VoidCallback? onImportarRespaldo;
+      final bool soloLectura;
+      final String? tituloExterno;
+
+      const InventoryView({
+        super.key,
+        required this.inventario,
+        required this.catalogo,
+        required this.formatearCarta,
+        required this.miniaturaCarta,
+        required this.onVerCarta,
+        required this.onAjustarStock,
+        this.onExportarRespaldo,
+        this.onImportarRespaldo,
+        this.soloLectura = false,
+        this.tituloExterno,
+      });
+
+      @override
+      State<InventoryView> createState() => _InventoryViewState();
+    }
+
+    class _InventoryViewState extends State<InventoryView> {
+      final TextEditingController _searchCtrl = TextEditingController();
+      String _busqueda = '';
+      bool _vistaCuadricula = false;
+      bool _soloCopiaUnica = false;
+
+      @override
+      void dispose() {
+        _searchCtrl.dispose();
+        super.dispose();
+      }
+
+      String _extraerExpansion(String codigo) {
+        final idx = codigo.indexOf('-');
+        return idx == -1 ? 'OTROS' : codigo.substring(0, idx).toUpperCase();
+      }
+
+      // Orden natural: BT1, BT2, ..., BT10 (evita que BT10 salga antes que BT2)
+      int _compararExpansiones(String a, String b) {
+        final reg = RegExp(r'^([A-Z]+)(\d*)$');
+        final mA = reg.firstMatch(a);
+        final mB = reg.firstMatch(b);
+        if (mA == null || mB == null) return a.compareTo(b);
+
+        final prefCmp = mA.group(1)!.compareTo(mB.group(1)!);
+        if (prefCmp != 0) return prefCmp;
+
+        final numA = int.tryParse(mA.group(2) ?? '') ?? 0;
+        final numB = int.tryParse(mB.group(2) ?? '') ?? 0;
+        return numA.compareTo(numB);
+      }
+
+      int _totalCartasEnCatalogo(String expansion) {
+        int count = 0;
+        for (final codigo in widget.catalogo.keys) {
+          if (_extraerExpansion(codigo) == expansion) count++;
+        }
+        return count;
+      }
+      Future<void> _compartirInventario() async {
+        try {
+          final payload = {
+            'version': 1,
+            'tipo': 'inventario',
+            'fecha': DateTime.now().toIso8601String(),
+            'inventario': widget.inventario,
+          };
+
+          final dir = await getTemporaryDirectory();
+          final fecha = DateTime.now().toIso8601String().substring(0, 10);
+          final file = File('${dir.path}/digimon_inventario_$fecha.json');
+          await file.writeAsString(jsonEncode(payload));
+
+          await Share.shareXFiles(
+            [XFile(file.path)],
+            text: 'Mi inventario de Digimon TCG ($fecha)',
+          );
+        } catch (e) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Error al compartir inventario: $e')),
+            );
+          }
+        }
+      }
+
+      Future<void> _abrirInventarioExterno() async {
+        try {
+            final picked = await FilePicker.pickFile(
+            type: FileType.custom,
+            allowedExtensions: ['json'],
+          );
+          if (picked == null) return;
+
+          final contenido = utf8.decode(await picked.readAsBytes());
+          final data = jsonDecode(contenido) as Map<String, dynamic>;
+
+          if (data['tipo'] != 'inventario') {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Este archivo no es un inventario compartido.'),
+                ),
+              );
+            }
+            return;
+          }
+
+          final invExterno =
+              Map<String, int>.from(data['inventario'] as Map? ?? {});
+          if (!mounted) return;
+
+          // Se abre en una pantalla separada de solo lectura sin tocar tu inventario
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => InventoryView(
+                inventario: invExterno,
+                catalogo: widget.catalogo,
+                formatearCarta: widget.formatearCarta,
+                miniaturaCarta: widget.miniaturaCarta,
+                onVerCarta: widget.onVerCarta,
+                onAjustarStock: (_, __) {},
+                soloLectura: true,
+                tituloExterno: 'Inventario externo',
+              ),
+            ),
+          );
+        } catch (e) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Error al abrir inventario: $e')),
+            );
+          }
+        }
+      }
+
+      Widget _construirListaExpansion(List<String> codigos) {
+        return Column(
+          children: codigos.map((codigo) {
+            final cantidad = widget.inventario[codigo]!;
+            return ListTile(
+              dense: true,
+              leading: widget.miniaturaCarta(codigo),
+              title: Text(
+                widget.formatearCarta(codigo),
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              trailing: _soloCopiaUnica
+                  ? const Icon(Icons.check_circle, color: Colors.green, size: 22)
+                  : widget.soloLectura
+                      ? Text(
+                          'x$cantidad',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        )
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.remove_circle_outline),
+                              onPressed: () => widget.onAjustarStock(codigo, -1),
+                            ),
+                            Text(
+                              'x$cantidad',
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.add_circle_outline),
+                              onPressed: () => widget.onAjustarStock(codigo, 1),
+                            ),
+                          ],
+                        ),
+            );
+          }).toList(),
+        );
+      }
+
+      Widget _construirCuadriculaExpansion(List<String> codigos) {
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+          child: GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 4,
+              crossAxisSpacing: 6,
+              mainAxisSpacing: 6,
+              childAspectRatio: 0.71,
+            ),
+            itemCount: codigos.length,
+            itemBuilder: (_, index) {
+              final codigo = codigos[index];
+              final cantidad = widget.inventario[codigo]!;
+              final url = widget.catalogo[codigo]?['imagen'] as String?;
+
+              return GestureDetector(
+                onTap: () => widget.onVerCarta(codigo),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: url != null && url.isNotEmpty
+                          ? Image.network(
+                              url,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => Container(
+                                color: Colors.grey.shade800,
+                                alignment: Alignment.center,
+                                child: Text(
+                                  codigo,
+                                  style: const TextStyle(
+                                      color: Colors.white, fontSize: 10),
+                                ),
+                              ),
+                            )
+                          : Container(
+                              color: Colors.grey.shade800,
+                              alignment: Alignment.center,
+                              child: Text(
+                                codigo,
+                                style: const TextStyle(
+                                    color: Colors.white, fontSize: 10),
+                              ),
+                            ),
+                    ),
+                    if (!_soloCopiaUnica)
+                      Positioned(
+                        right: 4,
+                        bottom: 4,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.black87,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: Colors.white70, width: 1),
+                          ),
+                          child: Text(
+                            'x$cantidad',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        );
+      }
+
+      @override
+      Widget build(BuildContext context) {
+        final query = _busqueda.trim().toLowerCase();
+
+        // 1. Filtrar por código o nombre
+        final codigosFiltrados = widget.inventario.keys.where((codigo) {
+          if (query.isEmpty) return true;
+          final nombre =
+              (widget.catalogo[codigo]?['nombre'] as String? ?? '').toLowerCase();
+          return codigo.toLowerCase().contains(query) || nombre.contains(query);
+        }).toList()
+          ..sort();
+
+        // 2. Agrupar por expansión
+        final Map<String, List<String>> porExpansion = {};
+        for (final codigo in codigosFiltrados) {
+          final exp = _extraerExpansion(codigo);
+          porExpansion.putIfAbsent(exp, () => []).add(codigo);
+        }
+
+        final expansionesOrdenadas = porExpansion.keys.toList()
+          ..sort(_compararExpansiones);
+
+        final totalCopias = widget.inventario.values.fold(0, (a, b) => a + b);
+        final totalUnicas = widget.inventario.length;
+
+        return Scaffold(
+          appBar: AppBar(
+            title: Text(
+              widget.tituloExterno != null
+                  ? '${widget.tituloExterno} ($totalCopias)'
+                  : _soloCopiaUnica
+                      ? 'Colección ($totalUnicas únicas)'
+                      : 'Inventario ($totalCopias)',
+            ),
+            actions: [
+              IconButton(
+                tooltip: _soloCopiaUnica
+                    ? 'Cambiar a total de copias'
+                    : 'Mostrar copia única (colección)',
+                icon: Icon(
+                  _soloCopiaUnica ? Icons.filter_1 : Icons.layers_outlined,
+                  color: _soloCopiaUnica
+                      ? Theme.of(context).colorScheme.primary
+                      : null,
+                ),
+                onPressed: () => setState(() => _soloCopiaUnica = !_soloCopiaUnica),
+              ),
+              IconButton(
+                tooltip: _vistaCuadricula ? 'Ver lista' : 'Ver cuadrícula',
+                icon: Icon(_vistaCuadricula ? Icons.list : Icons.grid_view),
+                onPressed: () => setState(() => _vistaCuadricula = !_vistaCuadricula),
+              ),
+              if (!widget.soloLectura)
+                PopupMenuButton<String>(
+                  tooltip: 'Compartir y respaldo',
+                  icon: const Icon(Icons.more_vert),
+                  onSelected: (opcion) {
+                    if (opcion == 'share_inv') _compartirInventario();
+                    if (opcion == 'open_inv') _abrirInventarioExterno();
+                    if (opcion == 'backup_out') widget.onExportarRespaldo?.call();
+                    if (opcion == 'backup_in') widget.onImportarRespaldo?.call();
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'share_inv',
+                      child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.share),
+                        title: Text('Compartir mi inventario'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'open_inv',
+                      child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.folder_shared),
+                        title: Text('Ver inventario externo'),
+                      ),
+                    ),
+                    PopupMenuDivider(),
+                    PopupMenuItem(
+                      value: 'backup_out',
+                      child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.cloud_download_outlined),
+                        title: Text('Exportar respaldo completo'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'backup_in',
+                      child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.restore),
+                        title: Text('Restaurar respaldo'),
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+          body: Column(
+            children: [
+              // Buscador por nombre o código
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                child: TextField(
+                  controller: _searchCtrl,
+                  decoration: InputDecoration(
+                    hintText: 'Buscar por nombre o código (ej: Keramon, BT2)...',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _busqueda.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() => _busqueda = '');
+                            },
+                          )
+                        : null,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    isDense: true,
+                  ),
+                  onChanged: (val) => setState(() => _busqueda = val),
+                ),
+              ),
+              Expanded(
+                child: widget.inventario.isEmpty
+                    ? const Center(child: Text('Tu inventario está vacío.'))
+                    : expansionesOrdenadas.isEmpty
+                        ? const Center(
+                            child: Text('No hay cartas que coincidan con la búsqueda.'),
+                          )
+                        : ListView.builder(
+                            itemCount: expansionesOrdenadas.length,
+                            itemBuilder: (_, index) {
+                              final exp = expansionesOrdenadas[index];
+                              final codigos = porExpansion[exp]!;
+                              final copiasEnExp = codigos.fold(
+                                  0, (sum, c) => sum + (widget.inventario[c] ?? 0));
+                              final totalCatalogoExp = _totalCartasEnCatalogo(exp);
+
+                              final subtitulo = _soloCopiaUnica
+                                  ? '${codigos.length}${totalCatalogoExp > 0 ? ' / $totalCatalogoExp' : ''} únicas'
+                                  : '$copiasEnExp cartas (${codigos.length} únicas)';
+
+                              return ExpansionTile(
+                                key: ValueKey('exp_${exp}_$query'),
+                                initiallyExpanded: query.isNotEmpty,
+                                title: Text(
+                                  exp,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                ),
+                                subtitle: Text(subtitulo),
+                                children: [
+                                  _vistaCuadricula
+                                      ? _construirCuadriculaExpansion(codigos)
+                                      : _construirListaExpansion(codigos),
+                                ],
+                              );
+                            },
+                          ),
+              ),
+            ],
+          ),
+        );
+      }
+    }
