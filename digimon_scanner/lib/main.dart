@@ -1,18 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 import 'package:camera/camera.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'dart:ui' as ui;
-import 'package:flutter/rendering.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:file_picker/file_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'recetas_view.dart';
+import 'transferencias_view.dart';
 
 late List<CameraDescription> _cameras;
+const _fileChannel = MethodChannel('digimon_scanner/file_intent');
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,7 +26,6 @@ Future<void> main() async {
     home: const DigimonHomeShell(),
   ));
 }
-const _fileChannel = MethodChannel('digimon_scanner/file_intent');
 
 class DigimonHomeShell extends StatefulWidget {
   const DigimonHomeShell({super.key});
@@ -36,9 +38,11 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
   int _tabActual = 0;
 
   Map<String, dynamic> _catalogo = {};
-  Map<String, Map<String, int>> _decks = {}; // { "Mi Mazo": { "BT2-053": 4 } }
-  Map<String, Map<String, int>> _deckStats = {}; // { "Mi Mazo": { "w": 2, "l": 1 } }
-  Map<String, int> _inventario = {}; // { "BT2-053": 12 }
+  Map<String, Map<String, int>> _decks = {};
+  Map<String, Map<String, int>> _deckStats = {};
+  Map<String, int> _inventario = {};
+  Map<String, Map<String, int>> _otrosInventarios = {};
+  Map<String, Map<String, int>> _recetas = {};
 
   @override
   void initState() {
@@ -53,6 +57,8 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
     final decksRaw = prefs.getString('decks_guardados');
     final statsRaw = prefs.getString('decks_stats');
     final invRaw = prefs.getString('inventario_guardado');
+    final otrosRaw = prefs.getString('otros_inventarios');
+    final recetasRaw = prefs.getString('recetas_guardadas');
 
     final Map<String, Map<String, int>> decksCargados = {};
     if (decksRaw != null) {
@@ -73,25 +79,165 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
     final Map<String, int> invCargado =
         invRaw != null ? Map<String, int>.from(jsonDecode(invRaw) as Map) : {};
 
+    final Map<String, Map<String, int>> otrosCargados = {};
+    if (otrosRaw != null) {
+      final decoded = jsonDecode(otrosRaw) as Map<String, dynamic>;
+      decoded.forEach((nombre, cartas) {
+        otrosCargados[nombre] = Map<String, int>.from(cartas as Map);
+      });
+    }
+
+    final Map<String, Map<String, int>> recetasCargadas = {};
+    if (recetasRaw != null) {
+      final decoded = jsonDecode(recetasRaw) as Map<String, dynamic>;
+      decoded.forEach((nombre, cartas) {
+        recetasCargadas[nombre] = Map<String, int>.from(cartas as Map);
+      });
+    }
+
     if (mounted) {
       setState(() {
         _catalogo = jsonDecode(jsonString) as Map<String, dynamic>;
         _decks = decksCargados;
         _deckStats = statsCargados;
         _inventario = invCargado;
+        _otrosInventarios = otrosCargados;
+        _recetas = recetasCargadas;
       });
     }
   }
 
+  Future<void> _guardarDecksEnDisco() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('decks_guardados', jsonEncode(_decks));
+    await prefs.setString('decks_stats', jsonEncode(_deckStats));
+  }
+
+  Future<void> _guardarInventarioEnDisco() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('inventario_guardado', jsonEncode(_inventario));
+  }
+
+  Future<void> _guardarOtrosInventariosEnDisco() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('otros_inventarios', jsonEncode(_otrosInventarios));
+  }
+
+  Future<void> _guardarRecetasEnDisco() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('recetas_guardadas', jsonEncode(_recetas));
+  }
+
+  void _guardarOtroInventario(String nombre, Map<String, int> cartas) {
+    setState(() => _otrosInventarios[nombre] = Map<String, int>.from(cartas));
+    _guardarOtrosInventariosEnDisco();
+  }
+
+  void _eliminarOtroInventario(String nombre) {
+    setState(() => _otrosInventarios.remove(nombre));
+    _guardarOtrosInventariosEnDisco();
+  }
+
+  void _combinarInventarios(String? origen, String? destino, bool borrarOrigen) {
+    final mapaOrigen = origen == null
+        ? Map<String, int>.from(_inventario)
+        : Map<String, int>.from(_otrosInventarios[origen] ?? {});
+
+    setState(() {
+      if (destino == null) {
+        mapaOrigen.forEach((cod, cant) {
+          _inventario[cod] = (_inventario[cod] ?? 0) + cant;
+        });
+      } else {
+        final dest = Map<String, int>.from(_otrosInventarios[destino] ?? {});
+        mapaOrigen.forEach((cod, cant) {
+          dest[cod] = (dest[cod] ?? 0) + cant;
+        });
+        _otrosInventarios[destino] = dest;
+      }
+
+      if (borrarOrigen) {
+        if (origen == null) {
+          _inventario.clear();
+        } else {
+          _otrosInventarios.remove(origen);
+        }
+      }
+    });
+
+    _guardarInventarioEnDisco();
+    _guardarOtrosInventariosEnDisco();
+  }
+
+  void _transferirACrearInventario(
+    String? origen,
+    String nombreNuevo,
+    Map<String, int> cartasAMover,
+    bool restarDeOrigen,
+  ) {
+    setState(() {
+      final nuevo = Map<String, int>.from(_otrosInventarios[nombreNuevo] ?? {});
+      cartasAMover.forEach((cod, cant) {
+        nuevo[cod] = (nuevo[cod] ?? 0) + cant;
+      });
+      _otrosInventarios[nombreNuevo] = nuevo;
+
+      if (restarDeOrigen) {
+        final mapaOrigen =
+            origen == null ? _inventario : _otrosInventarios[origen];
+        if (mapaOrigen != null) {
+          cartasAMover.forEach((cod, cant) {
+            final restante = (mapaOrigen[cod] ?? 0) - cant;
+            if (restante <= 0) {
+              mapaOrigen.remove(cod);
+            } else {
+              mapaOrigen[cod] = restante;
+            }
+          });
+        }
+      }
+    });
+
+    _guardarInventarioEnDisco();
+    _guardarOtrosInventariosEnDisco();
+  }
+
+  void _restarCartasDeDeck(String deckObjetivo, Map<String, int> cartasAQuitar) {
+    final objetivo = _decks[deckObjetivo];
+    if (objetivo == null) return;
+
+    setState(() {
+      cartasAQuitar.forEach((cod, cant) {
+        if (objetivo.containsKey(cod)) {
+          final restante = objetivo[cod]! - cant;
+          if (restante <= 0) {
+            objetivo.remove(cod);
+          } else {
+            objetivo[cod] = restante;
+          }
+        }
+      });
+    });
+    _guardarDecksEnDisco();
+  }
+
+  void _guardarReceta(String nombre, Map<String, int> cartas) {
+    setState(() => _recetas[nombre] = Map<String, int>.from(cartas));
+    _guardarRecetasEnDisco();
+  }
+
+  void _eliminarReceta(String nombre) {
+    setState(() => _recetas.remove(nombre));
+    _guardarRecetasEnDisco();
+  }
+
   void _configurarReceptorArchivos() {
-    // Si la app ya estaba abierta en segundo plano
     _fileChannel.setMethodCallHandler((call) async {
       if (call.method == 'onFileOpened' && call.arguments is String) {
         _procesarJsonExterno(call.arguments as String);
       }
     });
 
-    // Si la app se abrió desde cero al tocar el archivo en WhatsApp
     _fileChannel.invokeMethod<String>('getInitialFile').then((contenido) {
       if (contenido != null && contenido.isNotEmpty) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -99,6 +245,48 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
         });
       }
     });
+  }
+
+  Future<void> _restaurarDatosBackup(Map<String, dynamic> data) async {
+    final Map<String, Map<String, int>> nuevosDecks = {};
+    (data['decks'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
+      nuevosDecks[k] = Map<String, int>.from(v as Map);
+    });
+
+    final Map<String, Map<String, int>> nuevosStats = {};
+    (data['deckStats'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
+      nuevosStats[k] = Map<String, int>.from(v as Map);
+    });
+
+    final Map<String, int> nuevoInv =
+        Map<String, int>.from(data['inventario'] as Map? ?? {});
+
+    final Map<String, Map<String, int>> nuevosOtros = {};
+    (data['otrosInventarios'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
+      nuevosOtros[k] = Map<String, int>.from(v as Map);
+    });
+
+    final Map<String, Map<String, int>> nuevasRecetas = {};
+    (data['recetas'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
+      nuevasRecetas[k] = Map<String, int>.from(v as Map);
+    });
+
+    setState(() {
+      _decks = nuevosDecks;
+      _deckStats = nuevosStats;
+      _inventario = nuevoInv;
+      if (data.containsKey('otrosInventarios')) {
+        _otrosInventarios = nuevosOtros;
+      }
+      if (data.containsKey('recetas')) {
+        _recetas = nuevasRecetas;
+      }
+    });
+
+    await _guardarDecksEnDisco();
+    await _guardarInventarioEnDisco();
+    await _guardarOtrosInventariosEnDisco();
+    await _guardarRecetasEnDisco();
   }
 
   Future<void> _procesarJsonExterno(String contenido) async {
@@ -109,6 +297,44 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
       if (tipo == 'inventario') {
         final invExterno =
             Map<String, int>.from(data['inventario'] as Map? ?? {});
+        if (!mounted) return;
+
+        final ctrl = TextEditingController();
+        final nombrePerfil = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Inventario recibido'),
+            content: TextField(
+              controller: ctrl,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Guardar como perfil (ej: Carlos)',
+                hintText: 'Déjalo vacío para solo ver',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, ''),
+                child: const Text('Solo ver'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                child: const Text('Guardar perfil'),
+              ),
+            ],
+          ),
+        );
+
+        if (nombrePerfil != null && nombrePerfil.isNotEmpty) {
+          _guardarOtroInventario(nombrePerfil, invExterno);
+          setState(() => _tabActual = 3);
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Perfil "$nombrePerfil" guardado')),
+            );
+          }
+          return;
+        }
         if (!mounted) return;
         Navigator.push(
           context,
@@ -148,24 +374,7 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
         );
         if (confirmar != true) return;
 
-        final Map<String, Map<String, int>> nuevosDecks = {};
-        (data['decks'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
-          nuevosDecks[k] = Map<String, int>.from(v as Map);
-        });
-        final Map<String, Map<String, int>> nuevosStats = {};
-        (data['deckStats'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
-          nuevosStats[k] = Map<String, int>.from(v as Map);
-        });
-        final Map<String, int> nuevoInv =
-            Map<String, int>.from(data['inventario'] as Map? ?? {});
-
-        setState(() {
-          _decks = nuevosDecks;
-          _deckStats = nuevosStats;
-          _inventario = nuevoInv;
-        });
-        await _guardarDecksEnDisco();
-        await _guardarInventarioEnDisco();
+        await _restaurarDatosBackup(data);
 
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -184,124 +393,97 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
     }
   }
 
-  Future<void> _guardarDecksEnDisco() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('decks_guardados', jsonEncode(_decks));
-    await prefs.setString('decks_stats', jsonEncode(_deckStats));
-  }
-
-  Future<void> _guardarInventarioEnDisco() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('inventario_guardado', jsonEncode(_inventario));
-  }
   Future<void> _exportarRespaldoCompleto() async {
-      try {
-        final backup = {
-          'version': 1,
-          'tipo': 'backup',
-          'fecha': DateTime.now().toIso8601String(),
-          'decks': _decks,
-          'deckStats': _deckStats,
-          'inventario': _inventario,
-        };
+    try {
+      final backup = {
+        'version': 1,
+        'tipo': 'backup',
+        'fecha': DateTime.now().toIso8601String(),
+        'decks': _decks,
+        'deckStats': _deckStats,
+        'inventario': _inventario,
+        'otrosInventarios': _otrosInventarios,
+        'recetas': _recetas,
+      };
 
-        final dir = await getTemporaryDirectory();
-        final fecha = DateTime.now().toIso8601String().substring(0, 10);
-        final file = File('${dir.path}/digimon_respaldo_$fecha.json');
-        await file.writeAsString(jsonEncode(backup));
+      final dir = await getTemporaryDirectory();
+      final fecha = DateTime.now().toIso8601String().substring(0, 10);
+      final file = File('${dir.path}/digimon_respaldo_$fecha.json');
+      await file.writeAsString(jsonEncode(backup));
 
-        await Share.shareXFiles(
-          [XFile(file.path)],
-          text: 'Respaldo completo Digimon Scanner ($fecha)',
+      await Share.shareXFiles(
+        [XFile(file.path)],
+        text: 'Respaldo completo Digimon Scanner ($fecha)',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al crear respaldo: $e')),
         );
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error al crear respaldo: $e')),
-          );
-        }
       }
     }
+  }
 
-    Future<void> _importarRespaldoCompleto() async {
-      try {
-        final picked = await FilePicker.pickFile(
-         type: FileType.custom,
-         allowedExtensions: ['json'],
-        );
-        if (picked == null) return;
+  Future<void> _importarRespaldoCompleto() async {
+    try {
+      final picked = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+      );
+      if (picked == null) return;
 
-        final contenido = utf8.decode(await picked.readAsBytes());
-        final data = jsonDecode(contenido) as Map<String, dynamic>;
+      final contenido = utf8.decode(await picked.readAsBytes());
+      final data = jsonDecode(contenido) as Map<String, dynamic>;
 
-        if (data['tipo'] != 'backup') {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Este archivo no es un respaldo completo.'),
-              ),
-            );
-          }
-          return;
-        }
-
-        if (!mounted) return;
-        final confirmar = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Restaurar respaldo'),
-            content: const Text(
-              'Esto reemplazará tus decks, estadísticas e inventario actuales por los del archivo. ¿Continuar?',
+      if (data['tipo'] != 'backup') {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Este archivo no es un respaldo completo.'),
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Cancelar'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Restaurar'),
-              ),
-            ],
+          );
+        }
+        return;
+      }
+
+      if (!mounted) return;
+      final confirmar = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Restaurar respaldo'),
+          content: const Text(
+            'Esto reemplazará tus decks, estadísticas e inventario actuales por los del archivo. ¿Continuar?',
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Restaurar'),
+            ),
+          ],
+        ),
+      );
+
+      if (confirmar != true) return;
+
+      await _restaurarDatosBackup(data);
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Respaldo restaurado correctamente')),
         );
-
-        if (confirmar != true) return;
-
-        final Map<String, Map<String, int>> nuevosDecks = {};
-        (data['decks'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
-          nuevosDecks[k] = Map<String, int>.from(v as Map);
-        });
-
-        final Map<String, Map<String, int>> nuevosStats = {};
-        (data['deckStats'] as Map<String, dynamic>? ?? {}).forEach((k, v) {
-          nuevosStats[k] = Map<String, int>.from(v as Map);
-        });
-
-        final Map<String, int> nuevoInv =
-            Map<String, int>.from(data['inventario'] as Map? ?? {});
-
-        setState(() {
-          _decks = nuevosDecks;
-          _deckStats = nuevosStats;
-          _inventario = nuevoInv;
-        });
-        await _guardarDecksEnDisco();
-        await _guardarInventarioEnDisco();
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Respaldo restaurado correctamente')),
-          );
-        }
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error al leer el respaldo: $e')),
-          );
-        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al leer el respaldo: $e')),
+        );
       }
     }
+  }
 
   void _guardarDeck(String nombre, Map<String, int> cartas) {
     setState(() {
@@ -361,95 +543,96 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
     return (max is int) ? max : 4;
   }
 
-    void _mostrarBurbujaCarta(String codigo) {
-        final url = _catalogo[codigo]?['imagen'] as String?;
-        final titulo = _formatearCarta(codigo);
+  void _mostrarBurbujaCarta(String codigo) {
+    final url = _catalogo[codigo]?['imagen'] as String?;
+    final titulo = _formatearCarta(codigo);
 
-        showDialog(
-          context: context,
-          builder: (ctx) {
-            final size = MediaQuery.sizeOf(ctx);
-            return Dialog(
-              backgroundColor: Colors.transparent,
-              insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.black87,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      titulo,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        final size = MediaQuery.sizeOf(ctx);
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.black87,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  titulo,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
                   ),
-                  const SizedBox(height: 10),
-                  Flexible(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: InteractiveViewer(
-                        minScale: 1.0,
-                        maxScale: 4.0,
-                        child: url != null && url.isNotEmpty
-                            ? Image.network(
-                                url,
-                                width: size.width * 0.92,
-                                height: size.height * 0.72,
-                                fit: BoxFit.contain,
-                                loadingBuilder: (_, child, progress) {
-                                  if (progress == null) return child;
-                                  return SizedBox(
-                                    width: size.width * 0.92,
-                                    height: size.height * 0.5,
-                                    child: const Center(
-                                        child: CircularProgressIndicator()),
-                                  );
-                                },
-                                errorBuilder: (_, __, ___) => Container(
-                                  height: 360,
-                                  width: 260,
-                                  color: Colors.grey.shade900,
-                                  alignment: Alignment.center,
-                                  child: Text(
-                                    'Sin imagen\n$codigo',
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(color: Colors.white),
-                                  ),
-                                ),
-                              )
-                            : Container(
-                                height: 360,
-                                width: 260,
-                                color: Colors.grey.shade900,
-                                alignment: Alignment.center,
-                                child: Text(
-                                  codigo,
-                                  style: const TextStyle(color: Colors.white),
-                                ),
-                              ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  FilledButton.tonalIcon(
-                    onPressed: () => Navigator.pop(ctx),
-                    icon: const Icon(Icons.close),
-                    label: const Text('Cerrar'),
-                  ),
-                ],
+                  textAlign: TextAlign.center,
+                ),
               ),
-            );
-          },
+              const SizedBox(height: 10),
+              Flexible(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: InteractiveViewer(
+                    minScale: 1.0,
+                    maxScale: 4.0,
+                    child: url != null && url.isNotEmpty
+                        ? Image.network(
+                            url,
+                            width: size.width * 0.92,
+                            height: size.height * 0.72,
+                            fit: BoxFit.contain,
+                            loadingBuilder: (_, child, progress) {
+                              if (progress == null) return child;
+                              return SizedBox(
+                                width: size.width * 0.92,
+                                height: size.height * 0.5,
+                                child: const Center(
+                                    child: CircularProgressIndicator()),
+                              );
+                            },
+                            errorBuilder: (_, __, ___) => Container(
+                              height: 360,
+                              width: 260,
+                              color: Colors.grey.shade900,
+                              alignment: Alignment.center,
+                              child: Text(
+                                'Sin imagen\n$codigo',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(color: Colors.white),
+                              ),
+                            ),
+                          )
+                        : Container(
+                            height: 360,
+                            width: 260,
+                            color: Colors.grey.shade900,
+                            alignment: Alignment.center,
+                            child: Text(
+                              codigo,
+                              style: const TextStyle(color: Colors.white),
+                            ),
+                          ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              FilledButton.tonalIcon(
+                onPressed: () => Navigator.pop(ctx),
+                icon: const Icon(Icons.close),
+                label: const Text('Cerrar'),
+              ),
+            ],
+          ),
         );
-      }
+      },
+    );
+  }
 
   Widget _miniaturaCarta(String codigo) {
     final url = _catalogo[codigo]?['imagen'] as String?;
@@ -489,6 +672,9 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
         vistaActual = DecksView(
           decks: _decks,
           deckStats: _deckStats,
+          recetas: _recetas,
+          inventarioPrincipal: _inventario,
+          otrosInventarios: _otrosInventarios,
           catalogo: _catalogo,
           formatearCarta: _formatearCarta,
           miniaturaCarta: _miniaturaCarta,
@@ -497,6 +683,10 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
           onActualizarDeck: _guardarDeck,
           onActualizarStats: _actualizarStatsDeck,
           onEliminarDeck: _eliminarDeck,
+          onGuardarReceta: _guardarReceta,
+          onEliminarReceta: _eliminarReceta,
+          onSumarAlInventario: _sumarAlInventario,
+          onRestarCartasDeDeck: _restarCartasDeDeck,
         );
         break;
       case 2:
@@ -510,16 +700,21 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
         );
         break;
       default:
-              vistaActual = InventoryView(
-                inventario: _inventario,
-                catalogo: _catalogo,
-                formatearCarta: _formatearCarta,
-                miniaturaCarta: _miniaturaCarta,
-                onVerCarta: _mostrarBurbujaCarta,
-                onAjustarStock: _ajustarStockInventario,
-                onExportarRespaldo: _exportarRespaldoCompleto,
-                onImportarRespaldo: _importarRespaldoCompleto,
-              );
+        vistaActual = InventoryView(
+          inventario: _inventario,
+          otrosInventarios: _otrosInventarios,
+          catalogo: _catalogo,
+          formatearCarta: _formatearCarta,
+          miniaturaCarta: _miniaturaCarta,
+          onVerCarta: _mostrarBurbujaCarta,
+          onAjustarStock: _ajustarStockInventario,
+          onGuardarOtroInventario: _guardarOtroInventario,
+          onEliminarOtroInventario: _eliminarOtroInventario,
+          onExportarRespaldo: _exportarRespaldoCompleto,
+          onImportarRespaldo: _importarRespaldoCompleto,
+          onCombinarInventarios: _combinarInventarios,
+          onTransferirNuevoInventario: _transferirACrearInventario,
+        );
     }
 
     return Scaffold(
@@ -1013,11 +1208,14 @@ class _ScannerViewState extends State<ScannerView> {
 }
 
 // ============================================================================
-// MODO 2: VER DECKS (SEPARACIÓN DIGI-EGG, WR, EDITAR DECK Y CUADRÍCULA)
+// MODO 2: VER DECKS Y RECETAS
 // ============================================================================
 class DecksView extends StatelessWidget {
   final Map<String, Map<String, int>> decks;
   final Map<String, Map<String, int>> deckStats;
+  final Map<String, Map<String, int>> recetas;
+  final Map<String, int> inventarioPrincipal;
+  final Map<String, Map<String, int>> otrosInventarios;
   final Map<String, dynamic> catalogo;
   final String Function(String) formatearCarta;
   final Widget Function(String) miniaturaCarta;
@@ -1026,11 +1224,19 @@ class DecksView extends StatelessWidget {
   final void Function(String nombre, Map<String, int> cartas) onActualizarDeck;
   final void Function(String nombre, int wins, int losses) onActualizarStats;
   final void Function(String nombre) onEliminarDeck;
+  final void Function(String nombre, Map<String, int> cartas) onGuardarReceta;
+  final void Function(String nombre) onEliminarReceta;
+  final void Function(Map<String, int> cartas) onSumarAlInventario;
+  final void Function(String deckObjetivo, Map<String, int> cartasAQuitar)
+      onRestarCartasDeDeck;
 
   const DecksView({
     super.key,
     required this.decks,
     required this.deckStats,
+    required this.recetas,
+    required this.inventarioPrincipal,
+    required this.otrosInventarios,
     required this.catalogo,
     required this.formatearCarta,
     required this.miniaturaCarta,
@@ -1039,6 +1245,10 @@ class DecksView extends StatelessWidget {
     required this.onActualizarDeck,
     required this.onActualizarStats,
     required this.onEliminarDeck,
+    required this.onGuardarReceta,
+    required this.onEliminarReceta,
+    required this.onSumarAlInventario,
+    required this.onRestarCartasDeDeck,
   });
 
   void _abrirDetalleDeck(BuildContext context, String nombre) {
@@ -1061,6 +1271,9 @@ class DecksView extends StatelessWidget {
         onActualizarDeck: (nuevasCartas) =>
             onActualizarDeck(nombre, nuevasCartas),
         onActualizarStats: (w, l) => onActualizarStats(nombre, w, l),
+        onSumarAlInventario: onSumarAlInventario,
+        todosLosDecks: decks,
+        onRestarCartasDeDeck: onRestarCartasDeDeck,
       ),
     );
   }
@@ -1069,35 +1282,96 @@ class DecksView extends StatelessWidget {
   Widget build(BuildContext context) {
     final nombres = decks.keys.toList()..sort();
 
-    return Scaffold(
-      appBar: AppBar(title: Text('Mis Decks (${nombres.length})')),
-      body: nombres.isEmpty
-          ? const Center(child: Text('Todavía no has guardado ningún deck.'))
-          : ListView.builder(
-              itemCount: nombres.length,
-              itemBuilder: (context, index) {
-                final nombre = nombres[index];
-                final cartas = decks[nombre]!;
-                final total = cartas.values.fold(0, (a, b) => a + b);
-                final st = deckStats[nombre] ?? {'w': 0, 'l': 0};
-                final w = st['w'] ?? 0;
-                final l = st['l'] ?? 0;
-                final partidas = w + l;
-                final wr = partidas == 0 ? 0 : ((w / partidas) * 100).round();
-
-                return ListTile(
-                  leading: const Icon(Icons.style),
-                  title: Text(nombre,
-                      style: const TextStyle(fontWeight: FontWeight.bold)),
-                  subtitle: Text('$total cartas • ${w}V - ${l}D ($wr% WR)'),
-                  onTap: () => _abrirDetalleDeck(context, nombre),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () => onEliminarDeck(nombre),
-                  ),
-                );
-              },
+    return DefaultTabController(
+      length: 2,
+      child: Builder(
+        builder: (tabContext) => Scaffold(
+          appBar: AppBar(
+            title: const Text('Decks y Recetas'),
+            actions: [
+              IconButton(
+                tooltip: 'Importar desde código',
+                icon: const Icon(Icons.paste),
+                onPressed: () async {
+                  final tabIndex = DefaultTabController.of(tabContext).index;
+                  final esDeck = tabIndex == 0;
+                  final res = await mostrarDialogoImportarCodigo(
+                    tabContext,
+                    titulo: esDeck ? 'Importar Deck' : 'Importar Receta',
+                  );
+                  if (res == null) return;
+                  if (esDeck) {
+                    onActualizarDeck(res.nombre, res.cartas);
+                  } else {
+                    onGuardarReceta(res.nombre, res.cartas);
+                  }
+                  if (tabContext.mounted) {
+                    ScaffoldMessenger.of(tabContext).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          '${esDeck ? 'Deck' : 'Receta'} "${res.nombre}" importado',
+                        ),
+                      ),
+                    );
+                  }
+                },
+              ),
+            ],
+            bottom: TabBar(
+              tabs: [
+                Tab(text: 'Mis Decks (${nombres.length})'),
+                Tab(text: 'Recetas (${recetas.length})'),
+              ],
             ),
+          ),
+          body: TabBarView(
+            children: [
+              nombres.isEmpty
+                  ? const Center(
+                      child: Text('Todavía no has guardado ningún deck.'))
+                  : ListView.builder(
+                      itemCount: nombres.length,
+                      itemBuilder: (context, index) {
+                        final nombre = nombres[index];
+                        final cartas = decks[nombre]!;
+                        final total = cartas.values.fold(0, (a, b) => a + b);
+                        final st = deckStats[nombre] ?? {'w': 0, 'l': 0};
+                        final w = st['w'] ?? 0;
+                        final l = st['l'] ?? 0;
+                        final partidas = w + l;
+                        final wr = partidas == 0
+                            ? 0
+                            : ((w / partidas) * 100).round();
+
+                        return ListTile(
+                          leading: const Icon(Icons.style),
+                          title: Text(nombre,
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.bold)),
+                          subtitle:
+                              Text('$total cartas • ${w}V - ${l}D ($wr% WR)'),
+                          onTap: () => _abrirDetalleDeck(context, nombre),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: () => onEliminarDeck(nombre),
+                          ),
+                        );
+                      },
+                    ),
+              RecetasTab(
+                recetas: recetas,
+                inventarioPrincipal: inventarioPrincipal,
+                otrosInventarios: otrosInventarios,
+                catalogo: catalogo,
+                formatearCarta: formatearCarta,
+                miniaturaCarta: miniaturaCarta,
+                onVerCarta: onVerCarta,
+                onEliminarReceta: onEliminarReceta,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1114,6 +1388,10 @@ class DeckDetailSheet extends StatefulWidget {
   final void Function(String codigo) onVerCarta;
   final void Function(Map<String, int> cartas) onActualizarDeck;
   final void Function(int wins, int losses) onActualizarStats;
+  final void Function(Map<String, int> cartas) onSumarAlInventario;
+  final Map<String, Map<String, int>> todosLosDecks;
+  final void Function(String deckObjetivo, Map<String, int> cartasAQuitar)
+      onRestarCartasDeDeck;
 
   const DeckDetailSheet({
     super.key,
@@ -1128,6 +1406,9 @@ class DeckDetailSheet extends StatefulWidget {
     required this.onVerCarta,
     required this.onActualizarDeck,
     required this.onActualizarStats,
+    required this.onSumarAlInventario,
+    required this.todosLosDecks,
+    required this.onRestarCartasDeDeck,
   });
 
   @override
@@ -1184,7 +1465,6 @@ class _DeckDetailSheetState extends State<DeckDetailSheet> {
   }
 
   Future<void> _compartirComoMosaico() async {
-    // Si estaba en modo lista o edición, cambiamos al mosaico para capturarlo
     if (!_vistaCuadricula || _modoEdicion) {
       setState(() {
         _modoEdicion = false;
@@ -1250,6 +1530,42 @@ class _DeckDetailSheetState extends State<DeckDetailSheet> {
         ),
       ),
     );
+  }
+
+  Future<void> _confirmarAnadirAlInventario() async {
+    final total = _cartas.values.fold(0, (a, b) => a + b);
+    if (total == 0) return;
+
+    final confirmar = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Añadir deck al inventario'),
+        content: Text(
+          '¿Sumar las $total cartas de "${widget.nombre}" a tu inventario principal?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Añadir'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmar == true) {
+      widget.onSumarAlInventario(_cartas);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Se añadieron $total cartas al inventario principal'),
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _confirmarResultado(bool esVictoria) async {
@@ -1619,6 +1935,22 @@ class _DeckDetailSheetState extends State<DeckDetailSheet> {
                   icon: const Icon(Icons.share),
                   onPressed: _mostrarOpcionesCompartir,
                 ),
+                IconButton(
+                  tooltip: 'Quitar estas cartas de otro deck',
+                  icon: const Icon(Icons.swap_horiz),
+                  onPressed: () => mostrarDialogoQuitarDeOtroDeck(
+                    context,
+                    deckActualNombre: widget.nombre,
+                    cartasDeckActual: _cartas,
+                    todosLosDecks: widget.todosLosDecks,
+                    onConfirmarResta: widget.onRestarCartasDeDeck,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Añadir cartas al inventario',
+                  icon: const Icon(Icons.inventory_2_outlined),
+                  onPressed: _confirmarAnadirAlInventario,
+                ),
               ],
             ),
             const SizedBox(height: 6),
@@ -1656,9 +1988,11 @@ class _DeckDetailSheetState extends State<DeckDetailSheet> {
                               ),
                               const SizedBox(height: 6),
                               if (digiEggs.isNotEmpty)
-                                _construirSeccionCuadricula('Digi-Egg', digiEggs),
+                                _construirSeccionCuadricula(
+                                    'Digi-Egg', digiEggs),
                               if (mainDeck.isNotEmpty)
-                                _construirSeccionCuadricula('Main Deck', mainDeck),
+                                _construirSeccionCuadricula(
+                                    'Main Deck', mainDeck),
                             ],
                           ),
                         ),
@@ -1682,450 +2016,622 @@ class _DeckDetailSheetState extends State<DeckDetailSheet> {
 }
 
 // ============================================================================
-// MODO 4: VER INVENTARIO (EXPANSIONES COLAPSABLES, BUSCADOR, COLECCIÓN Y GRID)
+// MODO 4: VER INVENTARIO (PERFILES, EXPANSIONES, BUSCADOR, COLECCIÓN Y GRID)
 // ============================================================================
-    class InventoryView extends StatefulWidget {
-      final Map<String, int> inventario;
-      final Map<String, dynamic> catalogo;
-      final String Function(String) formatearCarta;
-      final Widget Function(String) miniaturaCarta;
-      final void Function(String codigo) onVerCarta;
-      final void Function(String codigo, int delta) onAjustarStock;
-      final VoidCallback? onExportarRespaldo;
-      final VoidCallback? onImportarRespaldo;
-      final bool soloLectura;
-      final String? tituloExterno;
+class InventoryView extends StatefulWidget {
+  final Map<String, int> inventario;
+  final Map<String, Map<String, int>> otrosInventarios;
+  final Map<String, dynamic> catalogo;
+  final String Function(String) formatearCarta;
+  final Widget Function(String) miniaturaCarta;
+  final void Function(String codigo) onVerCarta;
+  final void Function(String codigo, int delta) onAjustarStock;
+  final void Function(String nombre, Map<String, int> cartas)?
+      onGuardarOtroInventario;
+  final void Function(String nombre)? onEliminarOtroInventario;
+  final VoidCallback? onExportarRespaldo;
+  final VoidCallback? onImportarRespaldo;
+  final bool soloLectura;
+  final String? tituloExterno;
+  final void Function(String? origen, String? destino, bool borrarOrigen)?
+      onCombinarInventarios;
+  final void Function(
+    String? origen,
+    String nombreNuevo,
+    Map<String, int> cartasAMover,
+    bool restarDeOrigen,
+  )? onTransferirNuevoInventario;
 
-      const InventoryView({
-        super.key,
-        required this.inventario,
-        required this.catalogo,
-        required this.formatearCarta,
-        required this.miniaturaCarta,
-        required this.onVerCarta,
-        required this.onAjustarStock,
-        this.onExportarRespaldo,
-        this.onImportarRespaldo,
-        this.soloLectura = false,
-        this.tituloExterno,
-      });
+  const InventoryView({
+    super.key,
+    required this.inventario,
+    this.otrosInventarios = const {},
+    required this.catalogo,
+    required this.formatearCarta,
+    required this.miniaturaCarta,
+    required this.onVerCarta,
+    required this.onAjustarStock,
+    this.onGuardarOtroInventario,
+    this.onEliminarOtroInventario,
+    this.onExportarRespaldo,
+    this.onImportarRespaldo,
+    this.soloLectura = false,
+    this.tituloExterno,
+    this.onCombinarInventarios,
+    this.onTransferirNuevoInventario,
+  });
 
-      @override
-      State<InventoryView> createState() => _InventoryViewState();
+  @override
+  State<InventoryView> createState() => _InventoryViewState();
+}
+
+class _InventoryViewState extends State<InventoryView> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _busqueda = '';
+  bool _vistaCuadricula = false;
+  bool _soloCopiaUnica = false;
+  String? _perfilActivo;
+
+  Map<String, int> get _invActual => _perfilActivo == null
+      ? widget.inventario
+      : (widget.otrosInventarios[_perfilActivo] ?? {});
+
+  bool get _esSoloLectura => widget.soloLectura || _perfilActivo != null;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  String _extraerExpansion(String codigo) {
+    final idx = codigo.indexOf('-');
+    return idx == -1 ? 'OTROS' : codigo.substring(0, idx).toUpperCase();
+  }
+
+  int _compararExpansiones(String a, String b) {
+    final reg = RegExp(r'^([A-Z]+)(\d*)$');
+    final mA = reg.firstMatch(a);
+    final mB = reg.firstMatch(b);
+    if (mA == null || mB == null) return a.compareTo(b);
+
+    final prefCmp = mA.group(1)!.compareTo(mB.group(1)!);
+    if (prefCmp != 0) return prefCmp;
+
+    final numA = int.tryParse(mA.group(2) ?? '') ?? 0;
+    final numB = int.tryParse(mB.group(2) ?? '') ?? 0;
+    return numA.compareTo(numB);
+  }
+
+  int _totalCartasEnCatalogo(String expansion) {
+    int count = 0;
+    for (final codigo in widget.catalogo.keys) {
+      if (_extraerExpansion(codigo) == expansion) count++;
     }
+    return count;
+  }
 
-    class _InventoryViewState extends State<InventoryView> {
-      final TextEditingController _searchCtrl = TextEditingController();
-      String _busqueda = '';
-      bool _vistaCuadricula = false;
-      bool _soloCopiaUnica = false;
+  ({String texto, String corto, Color color})? _infoReglaCarta(String codigo) {
+    final max = widget.catalogo[codigo]?['max_copias'];
+    if (max is! int || max == 4) return null;
+    if (max == 0) return (texto: 'Prohibida (0)', corto: 'BAN', color: Colors.red);
+    if (max == 1) return (texto: 'Limitada a 1', corto: 'LIM 1', color: Colors.orange);
+    return (texto: 'Hasta $max copias', corto: 'MAX $max', color: Colors.blue);
+  }
 
-      @override
-      void dispose() {
-        _searchCtrl.dispose();
-        super.dispose();
+  Future<void> _compartirInventario() async {
+    try {
+      final payload = {
+        'version': 1,
+        'tipo': 'inventario',
+        'fecha': DateTime.now().toIso8601String(),
+        'inventario': _invActual,
+      };
+
+      final dir = await getTemporaryDirectory();
+      final fecha = DateTime.now().toIso8601String().substring(0, 10);
+      final nombre = _perfilActivo ?? 'inventario';
+      final file = File('${dir.path}/digimon_${nombre}_$fecha.json');
+      await file.writeAsString(jsonEncode(payload));
+
+      await Share.shareXFiles(
+        [XFile(file.path)],
+        text: 'Inventario Digimon TCG ($nombre - $fecha)',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al compartir inventario: $e')),
+        );
       }
+    }
+  }
 
-      String _extraerExpansion(String codigo) {
-        final idx = codigo.indexOf('-');
-        return idx == -1 ? 'OTROS' : codigo.substring(0, idx).toUpperCase();
-      }
+  Future<void> _abrirInventarioExterno() async {
+    try {
+      final picked = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+      );
+      if (picked == null) return;
 
-      // Orden natural: BT1, BT2, ..., BT10 (evita que BT10 salga antes que BT2)
-      int _compararExpansiones(String a, String b) {
-        final reg = RegExp(r'^([A-Z]+)(\d*)$');
-        final mA = reg.firstMatch(a);
-        final mB = reg.firstMatch(b);
-        if (mA == null || mB == null) return a.compareTo(b);
+      final contenido = utf8.decode(await picked.readAsBytes());
+      final data = jsonDecode(contenido) as Map<String, dynamic>;
 
-        final prefCmp = mA.group(1)!.compareTo(mB.group(1)!);
-        if (prefCmp != 0) return prefCmp;
-
-        final numA = int.tryParse(mA.group(2) ?? '') ?? 0;
-        final numB = int.tryParse(mB.group(2) ?? '') ?? 0;
-        return numA.compareTo(numB);
-      }
-
-      int _totalCartasEnCatalogo(String expansion) {
-        int count = 0;
-        for (final codigo in widget.catalogo.keys) {
-          if (_extraerExpansion(codigo) == expansion) count++;
-        }
-        return count;
-      }
-      Future<void> _compartirInventario() async {
-        try {
-          final payload = {
-            'version': 1,
-            'tipo': 'inventario',
-            'fecha': DateTime.now().toIso8601String(),
-            'inventario': widget.inventario,
-          };
-
-          final dir = await getTemporaryDirectory();
-          final fecha = DateTime.now().toIso8601String().substring(0, 10);
-          final file = File('${dir.path}/digimon_inventario_$fecha.json');
-          await file.writeAsString(jsonEncode(payload));
-
-          await Share.shareXFiles(
-            [XFile(file.path)],
-            text: 'Mi inventario de Digimon TCG ($fecha)',
-          );
-        } catch (e) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Error al compartir inventario: $e')),
-            );
-          }
-        }
-      }
-
-      Future<void> _abrirInventarioExterno() async {
-        try {
-            final picked = await FilePicker.pickFile(
-            type: FileType.custom,
-            allowedExtensions: ['json'],
-          );
-          if (picked == null) return;
-
-          final contenido = utf8.decode(await picked.readAsBytes());
-          final data = jsonDecode(contenido) as Map<String, dynamic>;
-
-          if (data['tipo'] != 'inventario') {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Este archivo no es un inventario compartido.'),
-                ),
-              );
-            }
-            return;
-          }
-
-          final invExterno =
-              Map<String, int>.from(data['inventario'] as Map? ?? {});
-          if (!mounted) return;
-
-          // Se abre en una pantalla separada de solo lectura sin tocar tu inventario
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => InventoryView(
-                inventario: invExterno,
-                catalogo: widget.catalogo,
-                formatearCarta: widget.formatearCarta,
-                miniaturaCarta: widget.miniaturaCarta,
-                onVerCarta: widget.onVerCarta,
-                onAjustarStock: (_, __) {},
-                soloLectura: true,
-                tituloExterno: 'Inventario externo',
-              ),
+      if (data['tipo'] != 'inventario') {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Este archivo no es un inventario compartido.'),
             ),
           );
-        } catch (e) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Error al abrir inventario: $e')),
-            );
-          }
         }
+        return;
       }
 
-      Widget _construirListaExpansion(List<String> codigos) {
-        return Column(
-          children: codigos.map((codigo) {
-            final cantidad = widget.inventario[codigo]!;
-            return ListTile(
-              dense: true,
-              leading: widget.miniaturaCarta(codigo),
-              title: Text(
-                widget.formatearCarta(codigo),
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              trailing: _soloCopiaUnica
-                  ? const Icon(Icons.check_circle, color: Colors.green, size: 22)
-                  : widget.soloLectura
-                      ? Text(
+      final invExterno =
+          Map<String, int>.from(data['inventario'] as Map? ?? {});
+      if (!mounted) return;
+
+      final ctrl = TextEditingController();
+      final nombrePerfil = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Inventario externo'),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'Guardar como perfil (ej: Carlos)',
+              hintText: 'Déjalo vacío para solo ver',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, ''),
+              child: const Text('Solo ver'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('Guardar perfil'),
+            ),
+          ],
+        ),
+      );
+
+      if (nombrePerfil != null && nombrePerfil.isNotEmpty) {
+        widget.onGuardarOtroInventario?.call(nombrePerfil, invExterno);
+        setState(() => _perfilActivo = nombrePerfil);
+        return;
+      }
+
+      if (!mounted) return;
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => InventoryView(
+            inventario: invExterno,
+            catalogo: widget.catalogo,
+            formatearCarta: widget.formatearCarta,
+            miniaturaCarta: widget.miniaturaCarta,
+            onVerCarta: widget.onVerCarta,
+            onAjustarStock: (_, __) {},
+            soloLectura: true,
+            tituloExterno: 'Inventario externo',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al abrir inventario: $e')),
+        );
+      }
+    }
+  }
+
+  Widget _construirListaExpansion(List<String> codigos) {
+    return Column(
+      children: codigos.map((codigo) {
+        final cantidad = _invActual[codigo]!;
+        final regla = _infoReglaCarta(codigo);
+        return ListTile(
+          dense: true,
+          leading: widget.miniaturaCarta(codigo),
+          title: Text(
+            widget.formatearCarta(codigo),
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          subtitle: regla != null
+              ? Text(
+                  regla.texto,
+                  style: TextStyle(
+                    color: regla.color,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                )
+              : null,
+          trailing: _soloCopiaUnica
+              ? const Icon(Icons.check_circle, color: Colors.green, size: 22)
+              : _esSoloLectura
+                  ? Text(
+                      'x$cantidad',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    )
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.remove_circle_outline),
+                          onPressed: () => widget.onAjustarStock(codigo, -1),
+                        ),
+                        Text(
                           'x$cantidad',
                           style: const TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
                           ),
-                        )
-                      : Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              icon: const Icon(Icons.remove_circle_outline),
-                              onPressed: () => widget.onAjustarStock(codigo, -1),
-                            ),
-                            Text(
-                              'x$cantidad',
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.add_circle_outline),
-                              onPressed: () => widget.onAjustarStock(codigo, 1),
-                            ),
-                          ],
                         ),
-            );
-          }).toList(),
-        );
-      }
-
-      Widget _construirCuadriculaExpansion(List<String> codigos) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-          child: GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 4,
-              crossAxisSpacing: 6,
-              mainAxisSpacing: 6,
-              childAspectRatio: 0.71,
-            ),
-            itemCount: codigos.length,
-            itemBuilder: (_, index) {
-              final codigo = codigos[index];
-              final cantidad = widget.inventario[codigo]!;
-              final url = widget.catalogo[codigo]?['imagen'] as String?;
-
-              return GestureDetector(
-                onTap: () => widget.onVerCarta(codigo),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: url != null && url.isNotEmpty
-                          ? Image.network(
-                              url,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => Container(
-                                color: Colors.grey.shade800,
-                                alignment: Alignment.center,
-                                child: Text(
-                                  codigo,
-                                  style: const TextStyle(
-                                      color: Colors.white, fontSize: 10),
-                                ),
-                              ),
-                            )
-                          : Container(
-                              color: Colors.grey.shade800,
-                              alignment: Alignment.center,
-                              child: Text(
-                                codigo,
-                                style: const TextStyle(
-                                    color: Colors.white, fontSize: 10),
-                              ),
-                            ),
+                        IconButton(
+                          icon: const Icon(Icons.add_circle_outline),
+                          onPressed: () => widget.onAjustarStock(codigo, 1),
+                        ),
+                      ],
                     ),
-                    if (!_soloCopiaUnica)
-                      Positioned(
-                        right: 4,
-                        bottom: 4,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.black87,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: Colors.white70, width: 1),
-                          ),
-                          child: Text(
-                            'x$cantidad',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
+        );
+      }).toList(),
+    );
+  }
+
+  Widget _construirCuadriculaExpansion(List<String> codigos) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+      child: GridView.builder(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 4,
+          crossAxisSpacing: 6,
+          mainAxisSpacing: 6,
+          childAspectRatio: 0.71,
+        ),
+        itemCount: codigos.length,
+        itemBuilder: (_, index) {
+          final codigo = codigos[index];
+          final cantidad = _invActual[codigo]!;
+          final url = widget.catalogo[codigo]?['imagen'] as String?;
+
+          return GestureDetector(
+            onTap: () => widget.onVerCarta(codigo),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: url != null && url.isNotEmpty
+                      ? Image.network(
+                          url,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => Container(
+                            color: Colors.grey.shade800,
+                            alignment: Alignment.center,
+                            child: Text(
+                              codigo,
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 10),
                             ),
                           ),
+                        )
+                      : Container(
+                          color: Colors.grey.shade800,
+                          alignment: Alignment.center,
+                          child: Text(
+                            codigo,
+                            style: const TextStyle(
+                                color: Colors.white, fontSize: 10),
+                          ),
+                        ),
+                ),
+                if (_infoReglaCarta(codigo) case final regla?)
+                  Positioned(
+                    left: 4,
+                    top: 4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 5, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: regla.color.withAlpha(220),
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Text(
+                        regla.corto,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 9,
                         ),
                       ),
-                  ],
-                ),
-              );
-            },
-          ),
-        );
-      }
+                    ),
+                  ),
+                if (!_soloCopiaUnica)
+                  Positioned(
+                    right: 4,
+                    bottom: 4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.black87,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: Colors.white70, width: 1),
+                      ),
+                      child: Text(
+                        'x$cantidad',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
 
-      @override
-      Widget build(BuildContext context) {
-        final query = _busqueda.trim().toLowerCase();
+  @override
+  Widget build(BuildContext context) {
+    if (_perfilActivo != null &&
+        !widget.otrosInventarios.containsKey(_perfilActivo)) {
+      _perfilActivo = null;
+    }
 
-        // 1. Filtrar por código o nombre
-        final codigosFiltrados = widget.inventario.keys.where((codigo) {
-          if (query.isEmpty) return true;
-          final nombre =
-              (widget.catalogo[codigo]?['nombre'] as String? ?? '').toLowerCase();
-          return codigo.toLowerCase().contains(query) || nombre.contains(query);
-        }).toList()
-          ..sort();
+    final query = _busqueda.trim().toLowerCase();
 
-        // 2. Agrupar por expansión
-        final Map<String, List<String>> porExpansion = {};
-        for (final codigo in codigosFiltrados) {
-          final exp = _extraerExpansion(codigo);
-          porExpansion.putIfAbsent(exp, () => []).add(codigo);
-        }
+    final codigosFiltrados = _invActual.keys.where((codigo) {
+      if (query.isEmpty) return true;
+      final nombre =
+          (widget.catalogo[codigo]?['nombre'] as String? ?? '').toLowerCase();
+      return codigo.toLowerCase().contains(query) || nombre.contains(query);
+    }).toList()
+      ..sort();
 
-        final expansionesOrdenadas = porExpansion.keys.toList()
-          ..sort(_compararExpansiones);
+    final Map<String, List<String>> porExpansion = {};
+    for (final codigo in codigosFiltrados) {
+      final exp = _extraerExpansion(codigo);
+      porExpansion.putIfAbsent(exp, () => []).add(codigo);
+    }
 
-        final totalCopias = widget.inventario.values.fold(0, (a, b) => a + b);
-        final totalUnicas = widget.inventario.length;
+    final expansionesOrdenadas = porExpansion.keys.toList()
+      ..sort(_compararExpansiones);
 
-        return Scaffold(
-          appBar: AppBar(
-            title: Text(
-              widget.tituloExterno != null
-                  ? '${widget.tituloExterno} ($totalCopias)'
+    final totalCopias = _invActual.values.fold(0, (a, b) => a + b);
+    final totalUnicas = _invActual.length;
+    final otrosNombres = widget.otrosInventarios.keys.toList()..sort();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          widget.tituloExterno != null
+              ? '${widget.tituloExterno} ($totalCopias)'
+              : _perfilActivo != null
+                  ? '$_perfilActivo ($totalCopias)'
                   : _soloCopiaUnica
                       ? 'Colección ($totalUnicas únicas)'
                       : 'Inventario ($totalCopias)',
+        ),
+        actions: [
+          IconButton(
+            tooltip: _soloCopiaUnica
+                ? 'Cambiar a total de copias'
+                : 'Mostrar copia única (colección)',
+            icon: Icon(
+              _soloCopiaUnica ? Icons.filter_1 : Icons.layers_outlined,
+              color: _soloCopiaUnica
+                  ? Theme.of(context).colorScheme.primary
+                  : null,
             ),
-            actions: [
-              IconButton(
-                tooltip: _soloCopiaUnica
-                    ? 'Cambiar a total de copias'
-                    : 'Mostrar copia única (colección)',
-                icon: Icon(
-                  _soloCopiaUnica ? Icons.filter_1 : Icons.layers_outlined,
-                  color: _soloCopiaUnica
-                      ? Theme.of(context).colorScheme.primary
-                      : null,
-                ),
-                onPressed: () => setState(() => _soloCopiaUnica = !_soloCopiaUnica),
-              ),
-              IconButton(
-                tooltip: _vistaCuadricula ? 'Ver lista' : 'Ver cuadrícula',
-                icon: Icon(_vistaCuadricula ? Icons.list : Icons.grid_view),
-                onPressed: () => setState(() => _vistaCuadricula = !_vistaCuadricula),
-              ),
-              if (!widget.soloLectura)
-                PopupMenuButton<String>(
-                  tooltip: 'Compartir y respaldo',
-                  icon: const Icon(Icons.more_vert),
-                  onSelected: (opcion) {
-                    if (opcion == 'share_inv') _compartirInventario();
-                    if (opcion == 'open_inv') _abrirInventarioExterno();
-                    if (opcion == 'backup_out') widget.onExportarRespaldo?.call();
-                    if (opcion == 'backup_in') widget.onImportarRespaldo?.call();
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: 'share_inv',
-                      child: ListTile(
-                        dense: true,
-                        leading: Icon(Icons.share),
-                        title: Text('Compartir mi inventario'),
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'open_inv',
-                      child: ListTile(
-                        dense: true,
-                        leading: Icon(Icons.folder_shared),
-                        title: Text('Ver inventario externo'),
-                      ),
-                    ),
-                    PopupMenuDivider(),
-                    PopupMenuItem(
-                      value: 'backup_out',
-                      child: ListTile(
-                        dense: true,
-                        leading: Icon(Icons.cloud_download_outlined),
-                        title: Text('Exportar respaldo completo'),
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'backup_in',
-                      child: ListTile(
-                        dense: true,
-                        leading: Icon(Icons.restore),
-                        title: Text('Restaurar respaldo'),
-                      ),
-                    ),
-                  ],
-                ),
-            ],
+            onPressed: () =>
+                setState(() => _soloCopiaUnica = !_soloCopiaUnica),
           ),
-          body: Column(
-            children: [
-              // Buscador por nombre o código
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                child: TextField(
-                  controller: _searchCtrl,
-                  decoration: InputDecoration(
-                    hintText: 'Buscar por nombre o código (ej: Keramon, BT2)...',
-                    prefixIcon: const Icon(Icons.search),
-                    suffixIcon: _busqueda.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              setState(() => _busqueda = '');
-                            },
-                          )
-                        : null,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    isDense: true,
+          IconButton(
+            tooltip: _vistaCuadricula ? 'Ver lista' : 'Ver cuadrícula',
+            icon: Icon(_vistaCuadricula ? Icons.list : Icons.grid_view),
+            onPressed: () =>
+                setState(() => _vistaCuadricula = !_vistaCuadricula),
+          ),
+          if (!widget.soloLectura)
+            PopupMenuButton<String>(
+              tooltip: 'Opciones de inventario y respaldo',
+              icon: const Icon(Icons.more_vert),
+              onSelected: (opcion) {
+                if (opcion == 'share_inv') _compartirInventario();
+                if (opcion == 'open_inv') _abrirInventarioExterno();
+                if (opcion == 'backup_out') widget.onExportarRespaldo?.call();
+                if (opcion == 'backup_in') widget.onImportarRespaldo?.call();
+                if (opcion == 'merge_inv' &&
+                    widget.onCombinarInventarios != null) {
+                  mostrarDialogoCombinarInventarios(
+                    context,
+                    otrosPerfiles: widget.otrosInventarios.keys.toList()..sort(),
+                    onCombinar: widget.onCombinarInventarios!,
+                  );
+                }
+                if (opcion == 'transfer_inv' &&
+                    widget.onTransferirNuevoInventario != null) {
+                  mostrarSheetTransferirNuevoInventario(
+                    context,
+                    inventarioPrincipal: widget.inventario,
+                    otrosInventarios: widget.otrosInventarios,
+                    catalogo: widget.catalogo,
+                    formatearCarta: widget.formatearCarta,
+                    miniaturaCarta: widget.miniaturaCarta,
+                    onConfirmar: widget.onTransferirNuevoInventario!,
+                  );
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'share_inv',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.share),
+                    title: Text('Compartir inventario actual'),
                   ),
-                  onChanged: (val) => setState(() => _busqueda = val),
                 ),
+                PopupMenuItem(
+                  value: 'open_inv',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.folder_shared),
+                    title: Text('Abrir / guardar otro inventario'),
+                  ),
+                ),
+                PopupMenuDivider(),
+                PopupMenuItem(
+                  value: 'merge_inv',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.merge_type),
+                    title: Text('Combinar inventarios'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'transfer_inv',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.drive_file_move_outline),
+                    title: Text('Crear inventario transfiriendo'),
+                  ),
+                ),
+                PopupMenuDivider(),
+                PopupMenuItem(
+                  value: 'backup_out',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.cloud_download_outlined),
+                    title: Text('Exportar respaldo completo'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'backup_in',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.restore),
+                    title: Text('Restaurar respaldo'),
+                  ),
+                ),
+              ],
+            ),
+        ],
+      ),
+      body: Column(
+        children: [
+          if (!widget.soloLectura && otrosNombres.isNotEmpty)
+            SizedBox(
+              height: 48,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                children: [
+                  ChoiceChip(
+                    label: const Text('Principal'),
+                    selected: _perfilActivo == null,
+                    onSelected: (_) => setState(() => _perfilActivo = null),
+                  ),
+                  ...otrosNombres.map((nombre) => Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: InputChip(
+                          label: Text(nombre),
+                          selected: _perfilActivo == nombre,
+                          onSelected: (_) =>
+                              setState(() => _perfilActivo = nombre),
+                          onDeleted: () {
+                            widget.onEliminarOtroInventario?.call(nombre);
+                            if (_perfilActivo == nombre) {
+                              setState(() => _perfilActivo = null);
+                            }
+                          },
+                        ),
+                      )),
+                ],
               ),
-              Expanded(
-                child: widget.inventario.isEmpty
-                    ? const Center(child: Text('Tu inventario está vacío.'))
-                    : expansionesOrdenadas.isEmpty
-                        ? const Center(
-                            child: Text('No hay cartas que coincidan con la búsqueda.'),
-                          )
-                        : ListView.builder(
-                            itemCount: expansionesOrdenadas.length,
-                            itemBuilder: (_, index) {
-                              final exp = expansionesOrdenadas[index];
-                              final codigos = porExpansion[exp]!;
-                              final copiasEnExp = codigos.fold(
-                                  0, (sum, c) => sum + (widget.inventario[c] ?? 0));
-                              final totalCatalogoExp = _totalCartasEnCatalogo(exp);
-
-                              final subtitulo = _soloCopiaUnica
-                                  ? '${codigos.length}${totalCatalogoExp > 0 ? ' / $totalCatalogoExp' : ''} únicas'
-                                  : '$copiasEnExp cartas (${codigos.length} únicas)';
-
-                              return ExpansionTile(
-                                key: ValueKey('exp_${exp}_$query'),
-                                initiallyExpanded: query.isNotEmpty,
-                                title: Text(
-                                  exp,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 16,
-                                  ),
-                                ),
-                                subtitle: Text(subtitulo),
-                                children: [
-                                  _vistaCuadricula
-                                      ? _construirCuadriculaExpansion(codigos)
-                                      : _construirListaExpansion(codigos),
-                                ],
-                              );
-                            },
-                          ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            child: TextField(
+              controller: _searchCtrl,
+              decoration: InputDecoration(
+                hintText: 'Buscar por nombre o código (ej: Keramon, BT2)...',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: _busqueda.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear),
+                        onPressed: () {
+                          _searchCtrl.clear();
+                          setState(() => _busqueda = '');
+                        },
+                      )
+                    : null,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                isDense: true,
               ),
-            ],
+              onChanged: (val) => setState(() => _busqueda = val),
+            ),
           ),
-        );
-      }
-    }
+          Expanded(
+            child: _invActual.isEmpty
+                ? const Center(child: Text('Este inventario está vacío.'))
+                : expansionesOrdenadas.isEmpty
+                    ? const Center(
+                        child:
+                            Text('No hay cartas que coincidan con la búsqueda.'),
+                      )
+                    : ListView.builder(
+                        itemCount: expansionesOrdenadas.length,
+                        itemBuilder: (_, index) {
+                          final exp = expansionesOrdenadas[index];
+                          final codigos = porExpansion[exp]!;
+                          final copiasEnExp = codigos.fold(
+                              0, (sum, c) => sum + (_invActual[c] ?? 0));
+                          final totalCatalogoExp = _totalCartasEnCatalogo(exp);
+
+                          final subtitulo = _soloCopiaUnica
+                              ? '${codigos.length}${totalCatalogoExp > 0 ? ' / $totalCatalogoExp' : ''} únicas'
+                              : '$copiasEnExp cartas (${codigos.length} únicas)';
+
+                          return ExpansionTile(
+                            key: ValueKey('exp_${_perfilActivo}_${exp}_$query'),
+                            initiallyExpanded: query.isNotEmpty,
+                            title: Text(
+                              exp,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 16,
+                              ),
+                            ),
+                            subtitle: Text(subtitulo),
+                            children: [
+                              _vistaCuadricula
+                                  ? _construirCuadriculaExpansion(codigos)
+                                  : _construirListaExpansion(codigos),
+                            ],
+                          );
+                        },
+                      ),
+          ),
+        ],
+      ),
+    );
+  }
+}

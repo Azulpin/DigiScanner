@@ -3,6 +3,7 @@ import re
 import sys
 import urllib.request
 from pathlib import Path
+import re
 
 API_URL = "https://digimoncard.io/api-public/search.php?series=Digimon%20Card%20Game"
 OUTPUT_PATH = Path(__file__).resolve().parent.parent / "assets" / "cards.json"
@@ -16,26 +17,49 @@ MAPA_RAREZA = {
     "Promo": "P",
 }
 
-# Reglas oficiales (0 = Prohibida, 1 = Limitada a 1).
-# Añade o actualiza aquí los códigos según la banlist vigente.
-BANLIST: dict[str, int] = {
-    "BT5-109": 0,  # Mega Digimon Fusion! (Prohibida)
-    "EX5-065": 0,  # Sayo & Koh (ejemplo, ajusta según banlist actual)
-    "BT1-090": 1,  # Gravity Crush
-    "BT2-047": 1,  # Argomon
-    "BT3-054": 1,  # Blinding Ray
-    "BT3-103": 1,  # Hidden Potential Discovered!
-    "BT6-100": 1,  # Reinforcing Memory Boost!
-    "BT7-038": 1,  # JetSilphymon
-    "BT7-064": 1,  # DoruGreymon
-    "BT7-072": 1,  # Eyesmon
-    "BT7-107": 1,  # Calling From the Darkness
-    "EX1-068": 1,  # Ice Wall!
-    "EX2-039": 1,  # Impmon
-    "P-008": 1,    # WereGarurumon
-    "P-029": 1,    # Agunimon
-    "ST2-13": 1,   # Hammer Spark
-}
+
+
+URL_BANLIST_OFICIAL = "https://world.digimoncard.com/rule/restriction_card/"
+REGEX_CODIGO_CARTA = re.compile(
+    r'\b(?:(?:BT|EX|RB)\d{1,2}-\d{3}|ST\d{1,2}-\d{2}|(?:P|LM)-\d{3})\b'
+)
+
+def obtener_banlist_oficial() -> dict[str, int]:
+    banlist: dict[str, int] = {}
+    try:
+        req = urllib.request.Request(
+            URL_BANLIST_OFICIAL,
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+
+        partes = re.split(r'(?i)(Banned\s+Cards|Restricted\s+Cards)', html)
+
+        limite_actual = None
+        for parte in partes:
+            texto_lower = parte.lower()
+            if "banned" in texto_lower and len(parte) < 30:
+                limite_actual = 0
+                continue
+            elif "restricted" in texto_lower and len(parte) < 30:
+                limite_actual = 1
+                continue
+
+            if limite_actual is not None:
+                for codigo in REGEX_CODIGO_CARTA.findall(parte):
+                    if codigo not in banlist or limite_actual < banlist[codigo]:
+                        banlist[codigo] = limite_actual
+
+        print(f"Banlist oficial cargada: {len(banlist)} cartas "
+              f"({sum(1 for v in banlist.values() if v == 0)} prohibidas, "
+              f"{sum(1 for v in banlist.values() if v == 1)} limitadas a 1).")
+    except Exception as e:
+        print(f"Aviso: no se pudo descargar la banlist oficial ({e}).")
+
+    return banlist
+
+BANLIST = obtener_banlist_oficial()
 
 REGEX_COPIAS_EXTRA = re.compile(r"up to (\d+) copies", re.IGNORECASE)
 
