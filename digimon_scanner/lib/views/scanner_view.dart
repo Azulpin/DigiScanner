@@ -44,7 +44,7 @@ class _ScannerViewState extends State<ScannerView> {
   final Map<String, int> _escaneadas = {};
 
   final RegExp _regexCandidato = RegExp(
-      r'([A-Z0-9]{2,5})\s*[-–—]\s*([0-9OIlB]{2,3})',
+      r'(?<![A-Z0-9])([A-Z0-9]{1,5})\s*[-–—]\s*([0-9OIlB]{2,3})(?![A-Z0-9])',
       caseSensitive: false,
     );
 
@@ -102,7 +102,7 @@ class _ScannerViewState extends State<ScannerView> {
 
   String? _normalizarYValidar(RegExpMatch match) {
     String izq = match.group(1)!.toUpperCase();
-    final String der = match
+    final String derBase = match
         .group(2)!
         .toUpperCase()
         .replaceAll('O', '0')
@@ -121,10 +121,20 @@ class _ScannerViewState extends State<ScannerView> {
               .replaceAll('I', '1')
               .replaceAll('L', '1');
     }
-    // Reintento convirtiendo 'B' final en '8' (típico en reflejos)
-    final derCon8= der.replaceAll('B','8');
-    final codigo = '$izq-$der';
-    return _regexValido.hasMatch(codigo) ? codigo : null;
+
+    final candidatosDer = <String>[
+      derBase,
+      derBase.replaceAll('B', '8'),
+    ];
+
+    for (final der in candidatosDer) {
+      final codigo = '$izq-$der';
+      if (_regexValido.hasMatch(codigo)) {
+        return codigo;
+      }
+    }
+
+    return null;
   }
 
   void _dispararFeedback(String textoResumen) {

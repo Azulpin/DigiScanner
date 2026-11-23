@@ -8,43 +8,52 @@ class AjustesView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: ctrl,
-      builder: (context, _) {
-        final totalEnDecks = ctrl.totalCopiasEnDecks();
-
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('Ajustes'),
-          ),
-          body: ListView(
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Ajustes'),
+      ),
+      body: ListenableBuilder(
+        listenable: ctrl,
+        builder: (context, _) {
+          return ListView(
             children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
-                child: Text(
-                  'Inventario y Decks',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
-                ),
-              ),
               SwitchListTile(
-                secondary: const Icon(Icons.inventory_2_outlined),
-                title: const Text('Descontar cartas en uso en decks'),
-                subtitle: Text(
-                  ctrl.descontarCartasEnDecks
-                      ? 'Activado: se restan las copias usadas en decks del stock disponible ($totalEnDecks copias en decks)'
-                      : 'Desactivado: el stock disponible muestra el total del almacén ($totalEnDecks copias en decks)',
+                title: const Text('Descontar cartas usadas en decks'),
+                subtitle: const Text(
+                  'Resta del stock disponible las copias asignadas a tus decks',
                 ),
                 value: ctrl.descontarCartasEnDecks,
                 onChanged: ctrl.cambiarDescontarCartasEnDecks,
               ),
               const Divider(),
+              ListTile(
+                leading: const Icon(Icons.upload_file),
+                title: const Text('Exportar respaldo completo'),
+                subtitle: const Text('Guarda o comparte un JSON con tus datos'),
+                onTap: () => ctrl.exportarRespaldoCompleto(),
+              ),
+              ListTile(
+                leading: const Icon(Icons.download),
+                title: const Text('Restaurar respaldo desde archivo'),
+                subtitle: const Text('Carga un archivo .json de respaldo'),
+                onTap: () async {
+                  final data = await ctrl.seleccionarArchivoBackup();
+                  if (data is Map<String, dynamic>) {
+                    await ctrl.restaurarDatosBackup(data);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Respaldo restaurado correctamente'),
+                        ),
+                      );
+                    }
+                  }
+                },
+              ),
             ],
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }

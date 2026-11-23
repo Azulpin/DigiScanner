@@ -6,40 +6,52 @@ import 'controllers/app_controller.dart';
 import 'views/decks_view.dart';
 import 'views/inventory_view.dart';
 import 'views/scanner_view.dart';
+import 'views/splash_view.dart';
 
 late List<CameraDescription> _cameras;
-const _fileChannel = MethodChannel('digimon_scanner/file_intent');
+final AppController _appController = AppController();
+const _fileChannel = MethodChannel('DigiScanner/file_intent');
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   _cameras = await availableCameras();
-  runApp(MaterialApp(
-    debugShowCheckedModeBanner: false,
-    theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.indigo),
-    home: const DigimonHomeShell(),
-  ));
+  _appController.cargarTodo();
+  runApp(
+    MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.indigo),
+      title: 'DigiScanner',
+      home: SplashView(
+        ctrl: _appController,
+        destino: DigimonHomeShell(ctrl: _appController),
+      ),
+    ),
+  );
 }
 
 class DigimonHomeShell extends StatefulWidget {
-  const DigimonHomeShell({super.key});
+  final AppController ctrl;
+
+  const DigimonHomeShell({
+    super.key,
+    required this.ctrl,
+  });
 
   @override
   State<DigimonHomeShell> createState() => _DigimonHomeShellState();
 }
 
 class _DigimonHomeShellState extends State<DigimonHomeShell> {
-  final AppController _ctrl = AppController();
   int _tabActual = 0;
 
   @override
   void initState() {
     super.initState();
-    _ctrl.cargarTodo().then((_) => _configurarReceptorArchivos());
+    _configurarReceptorArchivos();
   }
 
   @override
   void dispose() {
-    _ctrl.dispose();
     super.dispose();
   }
 
@@ -96,7 +108,7 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
         );
 
         if (nombrePerfil != null && nombrePerfil.isNotEmpty) {
-          _ctrl.guardarOtroInventario(nombrePerfil, invExterno);
+          widget.ctrl.guardarOtroInventario(nombrePerfil, invExterno);
           setState(() => _tabActual = 3);
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -111,7 +123,7 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
           context,
           MaterialPageRoute(
             builder: (_) => InventoryView(
-              ctrl: _ctrl,
+              ctrl: widget.ctrl,
               inventarioExterno: invExterno,
               soloLectura: true,
               tituloExterno: 'Inventario compartido',
@@ -141,7 +153,7 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
         );
         if (confirmar != true) return;
 
-        await _ctrl.restaurarDatosBackup(data);
+        await widget.ctrl.restaurarDatosBackup(data);
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Respaldo restaurado correctamente')),
@@ -163,23 +175,23 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: _ctrl,
+      listenable: widget.ctrl,
       builder: (context, _) {
         final Widget vistaActual = switch (_tabActual) {
           0 => ScannerView(
               key: const ValueKey('scanner_deck'),
-              ctrl: _ctrl,
+              ctrl: widget.ctrl,
               cameras: _cameras,
               esModoInventario: false,
             ),
-          1 => DecksView(ctrl: _ctrl),
+          1 => DecksView(ctrl: widget.ctrl),
           2 => ScannerView(
               key: const ValueKey('scanner_inventario'),
-              ctrl: _ctrl,
+              ctrl: widget.ctrl,
               cameras: _cameras,
               esModoInventario: true,
             ),
-          _ => InventoryView(ctrl: _ctrl),
+          _ => InventoryView(ctrl: widget.ctrl),
         };
 
         return Scaffold(

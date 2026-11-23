@@ -8,6 +8,7 @@ import '../controllers/app_controller.dart';
 import '../widgets/card_widgets.dart';
 import 'ajustes_view.dart';
 import 'transferencias_view.dart';
+import 'ajustes_view.dart';
 
 class InventoryView extends StatefulWidget {
   final AppController ctrl;
