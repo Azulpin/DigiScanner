@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +12,22 @@ class CardRuleInfo {
   final String corto;
   final Color color;
   const CardRuleInfo(this.texto, this.corto, this.color);
+}
+
+class EstadoValidacionDeck {
+  final bool esIlegal;
+  final bool faltanCartasEnInventario;
+  final List<String> motivosIlegales;
+  final List<String> motivosFaltantes;
+
+  const EstadoValidacionDeck({
+    required this.esIlegal,
+    required this.faltanCartasEnInventario,
+    required this.motivosIlegales,
+    required this.motivosFaltantes,
+  });
+
+  bool get tieneAvisos => esIlegal || faltanCartasEnInventario;
 }
 
 class AppController extends ChangeNotifier {
@@ -54,6 +70,42 @@ class AppController extends ChangeNotifier {
     return avisos;
   }
 
+  EstadoValidacionDeck evaluarDeck(Map<String, int> cartasDeck) {
+    final motivosIlegales = <String>[];
+    final motivosFaltantes = <String>[];
+
+    for (final entry in cartasDeck.entries) {
+      final codigo = entry.key;
+      final pedidas = entry.value;
+      if (pedidas <= 0) continue;
+
+      final maxPermitidas = maxCopiasCarta(codigo);
+      if (maxPermitidas == 0) {
+        motivosIlegales.add('$codigo está baneada y no se puede jugar.');
+      } else if (pedidas > maxPermitidas) {
+        motivosIlegales.add(
+          '$codigo permite máximo $maxPermitidas copia${maxPermitidas == 1 ? '' : 's'}, pero el deck tiene $pedidas.',
+        );
+      }
+
+      final enAlmacen = inventario[codigo] ?? 0;
+      if (pedidas > enAlmacen) {
+        motivosFaltantes.add(
+          '$codigo este deck necesita $pedidas copias pero hay $enAlmacen en almacenamiento.',
+        );
+      }
+    }
+
+    motivosIlegales.addAll(validarCombinacionesDeck(cartasDeck));
+
+    return EstadoValidacionDeck(
+      esIlegal: motivosIlegales.isNotEmpty,
+      faltanCartasEnInventario: motivosFaltantes.isNotEmpty,
+      motivosIlegales: motivosIlegales,
+      motivosFaltantes: motivosFaltantes,
+    );
+  }
+
   // ==================== CARGA Y GUARDADO ====================
 
   Future<void> cargarTodo() async {
@@ -88,42 +140,45 @@ class AppController extends ChangeNotifier {
         ? Map<String, int>.from(jsonDecode(invRaw) as Map)
         : {};
 
+    descontarCartasEnDecks =
+        prefs.getBool('descontar_cartas_en_decks') ?? false;
+
     cargado = true;
     notifyListeners();
-
-    descontarCartasEnDecks = prefs.getBool('descontar_cartas_en_decks') ?? false;
   }
+
   void cambiarDescontarCartasEnDecks(bool valor) {
-      descontarCartasEnDecks = valor;
-      notifyListeners();
-      SharedPreferences.getInstance().then(
-        (prefs) => prefs.setBool('descontar_cartas_en_decks', valor),
-      );
-    }
+    descontarCartasEnDecks = valor;
+    notifyListeners();
+    SharedPreferences.getInstance().then(
+      (prefs) => prefs.setBool('descontar_cartas_en_decks', valor),
+    );
+  }
+
   int copiasEnDecks(String codigo) {
-      int total = 0;
-      for (final cartasDeck in decks.values) {
-        total += cartasDeck[codigo] ?? 0;
-      }
-      return total;
+    int total = 0;
+    for (final cartasDeck in decks.values) {
+      total += cartasDeck[codigo] ?? 0;
     }
+    return total;
+  }
 
-    int copiasDisponibles(String codigo) {
-      final stockAlmacen = inventario[codigo] ?? 0;
-      if (!descontarCartasEnDecks) return stockAlmacen;
-      final enUso = copiasEnDecks(codigo);
-      return (stockAlmacen - enUso).clamp(0, 999999);
-    }
+  int copiasDisponibles(String codigo) {
+    final stockAlmacen = inventario[codigo] ?? 0;
+    if (!descontarCartasEnDecks) return stockAlmacen;
+    final enUso = copiasEnDecks(codigo);
+    return (stockAlmacen - enUso).clamp(0, 999999);
+  }
 
-    int totalCopiasEnDecks() {
-      int total = 0;
-      for (final cartasDeck in decks.values) {
-        for (final cant in cartasDeck.values) {
-          total += cant;
-        }
+  int totalCopiasEnDecks() {
+    int total = 0;
+    for (final cartasDeck in decks.values) {
+      for (final cant in cartasDeck.values) {
+        total += cant;
       }
-      return total;
     }
+    return total;
+  }
 
   Map<String, Map<String, int>> _decodificarMapaAnidado(String? raw) {
     final Map<String, Map<String, int>> res = {};

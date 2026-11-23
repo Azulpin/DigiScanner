@@ -95,9 +95,118 @@ class DecksView extends StatelessWidget {
                           subtitle:
                               Text('$total cartas • ${w}V - ${l}D ($wr% WR)'),
                           onTap: () => _abrirDetalleDeck(context, nombre),
-                          trailing: IconButton(
-                            icon: const Icon(Icons.delete_outline),
-                            onPressed: () => ctrl.eliminarDeck(nombre),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Builder(
+                                builder: (ctx) {
+                                  final estado = ctrl.evaluarDeck(cartas);
+                                  if (!estado.tieneAvisos) {
+                                    return const SizedBox.shrink();
+                                  }
+
+                                  final colorAviso = estado.esIlegal
+                                      ? Colors.redAccent
+                                      : Colors.amber.shade700;
+
+                                  return IconButton(
+                                    tooltip: estado.esIlegal
+                                        ? 'Aviso de banlist / reglas'
+                                        : 'Faltan cartas en inventario',
+                                    icon: Icon(
+                                      Icons.priority_high_rounded,
+                                      color: colorAviso,
+                                    ),
+                                    onPressed: () {
+                                      showDialog(
+                                        context: ctx,
+                                        builder: (dCtx) => AlertDialog(
+                                          title: Row(
+                                            children: [
+                                              Icon(
+                                                Icons.priority_high_rounded,
+                                                color: colorAviso,
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Expanded(
+                                                child: Text(
+                                                  estado.esIlegal
+                                                      ? 'Aviso de banlist / legalidad'
+                                                      : 'Faltan cartas en almacén',
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          content: SingleChildScrollView(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                if (estado.motivosIlegales
+                                                    .isNotEmpty) ...[
+                                                  const Text(
+                                                    'Reglas y banlist:',
+                                                    style: TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                      color: Colors.redAccent,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  ...estado.motivosIlegales.map(
+                                                    (m) => Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                              bottom: 4),
+                                                      child: Text('• $m'),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 8),
+                                                ],
+                                                if (estado.motivosFaltantes
+                                                    .isNotEmpty) ...[
+                                                  Text(
+                                                    'Inventario insuficiente:',
+                                                    style: TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                      color:
+                                                          Colors.amber.shade800,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  ...estado.motivosFaltantes
+                                                      .map(
+                                                    (m) => Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                              bottom: 4),
+                                                      child: Text('• $m'),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () =>
+                                                  Navigator.pop(dCtx),
+                                              child: const Text('Entendido'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  );
+                                },
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.delete_outline),
+                                onPressed: () => ctrl.eliminarDeck(nombre),
+                              ),
+                            ],
                           ),
                         );
                       },
