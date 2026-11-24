@@ -7,6 +7,7 @@ import 'views/decks_view.dart';
 import 'views/inventory_view.dart';
 import 'views/scanner_view.dart';
 import 'views/splash_view.dart';
+import 'services/update_service.dart';
 
 late List<CameraDescription> _cameras;
 final AppController _appController = AppController();
@@ -48,6 +49,9 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
   void initState() {
     super.initState();
     _configurarReceptorArchivos();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      UpdateService.comprobarActualizacion(context);
+    });
   }
 
   @override

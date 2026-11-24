@@ -1,11 +1,14 @@
 ﻿import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
 
 class CardRuleInfo {
   final String texto;
@@ -44,6 +47,60 @@ class AppController extends ChangeNotifier {
   List<List<String>> parejasProhibidas = [];
   var gruposEleccion = [];
 
+  static const _urlMetadata =
+      'https://raw.githubusercontent.com/Azulpin/DigiScanner-release/main/metadata.json';
+  static const _urlCards =
+      'https://raw.githubusercontent.com/Azulpin/DigiScanner-release/main/cards.json';
+  static const _keyVersionDb = 'cards_db_version';
+
+  Future<String> _cargarJsonCartasConActualizacion() async {
+      final dir = await getApplicationDocumentsDirectory();
+      final archivoLocal = File('${dir.path}/cards_cache.json');
+      final prefs = await SharedPreferences.getInstance();
+      final versionLocal = prefs.getInt(_keyVersionDb) ?? 0;
+      final ts = DateTime.now().millisecondsSinceEpoch;
+
+      try {
+        final respMeta = await http
+            .get(Uri.parse('$_urlMetadata?t=$ts'))
+            .timeout(const Duration(seconds: 8));
+
+        debugPrint('DB Meta status: ${respMeta.statusCode} | body: ${respMeta.body}');
+
+        if (respMeta.statusCode == 200) {
+          final meta = jsonDecode(respMeta.body) as Map<String, dynamic>;
+          final versionRemota = (meta['version'] as num?)?.toInt() ?? 0;
+
+          if (versionRemota > versionLocal || !await archivoLocal.exists()) {
+            debugPrint('Descargando cards.json (v$versionLocal -> v$versionRemota)...');
+            final respCards = await http
+                .get(Uri.parse('$_urlCards?t=$ts'))
+                .timeout(const Duration(seconds: 20));
+
+            debugPrint('DB Cards status: ${respCards.statusCode} | bytes: ${respCards.bodyBytes.length}');
+
+            if (respCards.statusCode == 200) {
+              // Valida que sea un JSON correcto antes de guardarlo
+              jsonDecode(respCards.body);
+              await archivoLocal.writeAsString(respCards.body);
+              await prefs.setInt(_keyVersionDb, versionRemota);
+              debugPrint('DB actualizada correctamente a v$versionRemota');
+            }
+          } else {
+            debugPrint('DB ya actualizada (v$versionLocal)');
+          }
+        }
+      } catch (e) {
+        debugPrint('Error actualizando DB remota: $e');
+      }
+
+      if (await archivoLocal.exists()) {
+        debugPrint('Cargando cards desde caché local');
+        return archivoLocal.readAsString();
+      }
+      debugPrint('Cargando cards desde assets');
+      return rootBundle.loadString('assets/cards.json');
+    }
   List<String> validarCombinacionesDeck(Map<String, int> cartasDeck) {
     final presentes = cartasDeck.entries
         .where((e) => e.value > 0)
@@ -109,10 +166,10 @@ class AppController extends ChangeNotifier {
   // ==================== CARGA Y GUARDADO ====================
 
   Future<void> cargarTodo() async {
-    final jsonString = await rootBundle.loadString('assets/cards.json');
-    final prefs = await SharedPreferences.getInstance();
+      final jsonStr = await _cargarJsonCartasConActualizacion();
+      final prefs = await SharedPreferences.getInstance();
+      final decodedCatalogo = jsonDecode(jsonStr) as Map<String, dynamic>;
 
-    final decodedCatalogo = jsonDecode(jsonString) as Map<String, dynamic>;
     if (decodedCatalogo.containsKey('cartas') &&
         decodedCatalogo['cartas'] is Map) {
       catalogo = Map<String, dynamic>.from(decodedCatalogo['cartas'] as Map);

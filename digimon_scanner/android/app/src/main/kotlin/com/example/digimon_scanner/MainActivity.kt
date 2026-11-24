@@ -9,7 +9,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
-    private val CHANNEL = "digimon_scanner/file_intent"
+    private val CHANNEL = "DigiScanner/file_intent"
     private var methodChannel: MethodChannel? = null
     private var pendingJson: String? = null
     private var flutterReady = false

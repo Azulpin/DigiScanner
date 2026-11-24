@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import '../controllers/app_controller.dart';
 
 class SplashView extends StatefulWidget {
@@ -16,10 +17,21 @@ class SplashView extends StatefulWidget {
 }
 
 class _SplashViewState extends State<SplashView> {
+  String _version = '';
+
   @override
   void initState() {
     super.initState();
+    _cargarVersion();
     _iniciar();
+  }
+
+  Future<void> _cargarVersion() async {
+    final info = await PackageInfo.fromPlatform();
+    if (!mounted) return;
+    setState(() {
+      _version = 'Ver.${info.version}';
+    });
   }
 
   Future<void> _iniciar() async {
@@ -35,15 +47,30 @@ class _SplashViewState extends State<SplashView> {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
     return Scaffold(
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(32),
-          child: Image.asset(
-            'assets/images/logo_bienvenida.png',
-            width: 220,
-            height: 220,
-            fit: BoxFit.contain,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Image.asset(
+                'assets/images/logo_bienvenida.png',
+                width: 220,
+                height: 220,
+                fit: BoxFit.contain,
+              ),
+              const SizedBox(height: 20),
+              Text(
+                _version.isEmpty ? 'DigiScanner' : 'DigiScanner $_version',
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                      color: colorScheme.onSurface,
+                    ),
+              ),
+            ],
           ),
         ),
       ),
