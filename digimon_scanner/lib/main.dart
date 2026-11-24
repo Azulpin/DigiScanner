@@ -8,6 +8,7 @@ import 'views/inventory_view.dart';
 import 'views/scanner_view.dart';
 import 'views/splash_view.dart';
 import 'services/update_service.dart';
+import 'package:firebase_core/firebase_core.dart';
 
 late List<CameraDescription> _cameras;
 final AppController _appController = AppController();
@@ -17,6 +18,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   _cameras = await availableCameras();
   _appController.cargarTodo();
+  await Firebase.initializeApp();
+
   runApp(
     MaterialApp(
       debugShowCheckedModeBanner: false,

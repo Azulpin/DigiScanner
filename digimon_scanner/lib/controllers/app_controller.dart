@@ -1,5 +1,7 @@
-﻿import 'dart:convert';
+﻿import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -8,13 +10,22 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
+import '../services/shared_inventory_service.dart';
 
 class CardRuleInfo {
   final String texto;
   final String corto;
   final Color color;
   const CardRuleInfo(this.texto, this.corto, this.color);
+}
+class ResultadoConversionReceta {
+  final bool exito;
+  final List errores;
+
+  const ResultadoConversionReceta({
+    required this.exito,
+    required this.errores,
+  });
 }
 
 class EstadoValidacionDeck {
@@ -33,13 +44,58 @@ class EstadoValidacionDeck {
   bool get tieneAvisos => esIlegal || faltanCartasEnInventario;
 }
 
+class InventarioNubeConfig {
+  final String codigo;
+  String nombre;
+  bool puedeEditar;
+  Map<String, int> cartas;
+
+  InventarioNubeConfig({
+    required this.codigo,
+    required this.nombre,
+    required this.puedeEditar,
+    Map<String, int>? cartas,
+  }) : cartas = cartas ?? {};
+
+  Map<String, dynamic> toJson() => {
+        'codigo': codigo,
+        'nombre': nombre,
+        'puedeEditar': puedeEditar,
+        'cartas': cartas,
+      };
+
+  factory InventarioNubeConfig.fromJson(Map<String, dynamic> json) {
+    final raw = (json['cartas'] as Map<String, dynamic>?) ?? {};
+    return InventarioNubeConfig(
+      codigo: json['codigo'] as String,
+      nombre: json['nombre'] as String,
+      puedeEditar: json['puedeEditar'] as bool? ?? false,
+      cartas: raw.map((k, v) => MapEntry(k, (v as num).toInt())),
+    );
+  }
+}
+
 class AppController extends ChangeNotifier {
+  static const String claveBD = '__BASE_DE_DATOS__';
+  static const String prefijoNube = 'cloud:';
+
+  final SharedInventoryService nubeService = SharedInventoryService();
+
   Map<String, dynamic> catalogo = {};
   Map<String, Map<String, int>> decks = {};
   Map<String, Map<String, int>> deckStats = {};
   Map<String, int> inventario = {};
   Map<String, Map<String, int>> otrosInventarios = {};
+  Map<String, InventarioNubeConfig> inventariosNube = {};
   Map<String, Map<String, int>> recetas = {};
+
+  /// null = Principal, claveBD = Base de datos, 'cloud:CODIGO' = Nube, otro = Local adicional
+  String? inventarioSeleccionado;
+
+  String miDeviceId = '';
+  String miAlias = 'Usuario';
+  final Map<String, EstadoNubeInventario> estadosNube = {};
+  final Map<String, StreamSubscription<EstadoNubeInventario>> _subsNube = {};
 
   bool cargado = false;
   bool descontarCartasEnDecks = false;
@@ -53,54 +109,50 @@ class AppController extends ChangeNotifier {
       'https://raw.githubusercontent.com/Azulpin/DigiScanner-release/main/cards.json';
   static const _keyVersionDb = 'cards_db_version';
 
+  bool esClaveNube(String? perfil) =>
+      perfil != null && perfil.startsWith(prefijoNube);
+
+  String codigoDesdeClaveNube(String clave) =>
+      clave.substring(prefijoNube.length);
+
   Future<String> _cargarJsonCartasConActualizacion() async {
-      final dir = await getApplicationDocumentsDirectory();
-      final archivoLocal = File('${dir.path}/cards_cache.json');
-      final prefs = await SharedPreferences.getInstance();
-      final versionLocal = prefs.getInt(_keyVersionDb) ?? 0;
-      final ts = DateTime.now().millisecondsSinceEpoch;
+    final dir = await getApplicationDocumentsDirectory();
+    final archivoLocal = File('${dir.path}/cards_cache.json');
+    final prefs = await SharedPreferences.getInstance();
+    final versionLocal = prefs.getInt(_keyVersionDb) ?? 0;
+    final ts = DateTime.now().millisecondsSinceEpoch;
 
-      try {
-        final respMeta = await http
-            .get(Uri.parse('$_urlMetadata?t=$ts'))
-            .timeout(const Duration(seconds: 8));
+    try {
+      final respMeta = await http
+          .get(Uri.parse('$_urlMetadata?t=$ts'))
+          .timeout(const Duration(seconds: 8));
 
-        debugPrint('DB Meta status: ${respMeta.statusCode} | body: ${respMeta.body}');
+      if (respMeta.statusCode == 200) {
+        final meta = jsonDecode(respMeta.body) as Map<String, dynamic>;
+        final versionRemota = (meta['version'] as num?)?.toInt() ?? 0;
 
-        if (respMeta.statusCode == 200) {
-          final meta = jsonDecode(respMeta.body) as Map<String, dynamic>;
-          final versionRemota = (meta['version'] as num?)?.toInt() ?? 0;
+        if (versionRemota > versionLocal || !await archivoLocal.exists()) {
+          final respCards = await http
+              .get(Uri.parse('$_urlCards?t=$ts'))
+              .timeout(const Duration(seconds: 20));
 
-          if (versionRemota > versionLocal || !await archivoLocal.exists()) {
-            debugPrint('Descargando cards.json (v$versionLocal -> v$versionRemota)...');
-            final respCards = await http
-                .get(Uri.parse('$_urlCards?t=$ts'))
-                .timeout(const Duration(seconds: 20));
-
-            debugPrint('DB Cards status: ${respCards.statusCode} | bytes: ${respCards.bodyBytes.length}');
-
-            if (respCards.statusCode == 200) {
-              // Valida que sea un JSON correcto antes de guardarlo
-              jsonDecode(respCards.body);
-              await archivoLocal.writeAsString(respCards.body);
-              await prefs.setInt(_keyVersionDb, versionRemota);
-              debugPrint('DB actualizada correctamente a v$versionRemota');
-            }
-          } else {
-            debugPrint('DB ya actualizada (v$versionLocal)');
+          if (respCards.statusCode == 200) {
+            jsonDecode(respCards.body);
+            await archivoLocal.writeAsString(respCards.body);
+            await prefs.setInt(_keyVersionDb, versionRemota);
           }
         }
-      } catch (e) {
-        debugPrint('Error actualizando DB remota: $e');
       }
-
-      if (await archivoLocal.exists()) {
-        debugPrint('Cargando cards desde caché local');
-        return archivoLocal.readAsString();
-      }
-      debugPrint('Cargando cards desde assets');
-      return rootBundle.loadString('assets/cards.json');
+    } catch (e) {
+      debugPrint('Error actualizando DB remota: $e');
     }
+
+    if (await archivoLocal.exists()) {
+      return archivoLocal.readAsString();
+    }
+    return rootBundle.loadString('assets/cards.json');
+  }
+
   List<String> validarCombinacionesDeck(Map<String, int> cartasDeck) {
     final presentes = cartasDeck.entries
         .where((e) => e.value > 0)
@@ -166,9 +218,9 @@ class AppController extends ChangeNotifier {
   // ==================== CARGA Y GUARDADO ====================
 
   Future<void> cargarTodo() async {
-      final jsonStr = await _cargarJsonCartasConActualizacion();
-      final prefs = await SharedPreferences.getInstance();
-      final decodedCatalogo = jsonDecode(jsonStr) as Map<String, dynamic>;
+    final jsonStr = await _cargarJsonCartasConActualizacion();
+    final prefs = await SharedPreferences.getInstance();
+    final decodedCatalogo = jsonDecode(jsonStr) as Map<String, dynamic>;
 
     if (decodedCatalogo.containsKey('cartas') &&
         decodedCatalogo['cartas'] is Map) {
@@ -197,10 +249,49 @@ class AppController extends ChangeNotifier {
         ? Map<String, int>.from(jsonDecode(invRaw) as Map)
         : {};
 
+    final nubeRaw = prefs.getString('inventarios_nube');
+    if (nubeRaw != null) {
+      final decodedNube = jsonDecode(nubeRaw) as Map<String, dynamic>;
+      decodedNube.forEach((k, v) {
+        inventariosNube[k] =
+            InventarioNubeConfig.fromJson(Map<String, dynamic>.from(v as Map));
+      });
+    }
+
+    var savedDeviceId = prefs.getString('device_id');
+    if (savedDeviceId == null || savedDeviceId.isEmpty) {
+      savedDeviceId =
+          'dev_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(99999)}';
+      await prefs.setString('device_id', savedDeviceId);
+    }
+    miDeviceId = savedDeviceId;
+    miAlias = prefs.getString('user_alias') ?? 'Usuario';
+
     descontarCartasEnDecks =
         prefs.getBool('descontar_cartas_en_decks') ?? false;
 
+    for (final codigo in inventariosNube.keys) {
+      _suscribirInventarioNube(codigo);
+    }
+
+    // Limpieza silenciosa de listas con más de 4 meses sin actividad
+    nubeService.limpiarInventariosCaducados(diasInactividad: 120).catchError((_) => 0);
+
     cargado = true;
+    notifyListeners();
+  }
+
+  Future<void> actualizarAlias(String nuevoAlias) async {
+    final limpio = nuevoAlias.trim();
+    if (limpio.isEmpty) return;
+    miAlias = limpio;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('user_alias', limpio);
+  }
+
+  void seleccionarInventario(String? perfil) {
+    inventarioSeleccionado = perfil;
     notifyListeners();
   }
 
@@ -261,6 +352,12 @@ class AppController extends ChangeNotifier {
   Future<void> _guardarOtrosInventariosEnDisco() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('otros_inventarios', jsonEncode(otrosInventarios));
+  }
+
+  Future<void> _guardarInventariosNubeEnDisco() async {
+    final prefs = await SharedPreferences.getInstance();
+    final map = inventariosNube.map((k, v) => MapEntry(k, v.toJson()));
+    await prefs.setString('inventarios_nube', jsonEncode(map));
   }
 
   Future<void> _guardarRecetasEnDisco() async {
@@ -350,26 +447,201 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     _guardarRecetasEnDisco();
   }
+  /// Devuelve un mapa {codigo: copiasFaltantes} comparando la receta con Principal
+    Map calcularFaltantesReceta(Map cartasReceta) {
+      final faltantes = {};
+      cartasReceta.forEach((codigo, pedidas) {
+        final cantPedida = (pedidas as num).toInt();
+        if (cantPedida <= 0) return;
+        final tengo = inventario[codigo] ?? 0;
+        if (cantPedida > tengo) {
+          faltantes[codigo] = cantPedida - tengo;
+        }
+      });
+      return faltantes;
+    }
 
-  // ==================== INVENTARIOS ====================
+    /// Registra automáticamente en Principal las copias que faltan de una receta.
+    /// Devuelve el total de copias añadidas (0 si ya tenías todas).
+    int registrarFaltantesDeReceta(String nombreReceta) {
+      final cartasReceta = recetas[nombreReceta];
+      if (cartasReceta == null) return 0;
+
+      final faltantes = calcularFaltantesReceta(cartasReceta);
+      if (faltantes.isEmpty) return 0;
+
+      int totalAgregadas = 0;
+      faltantes.forEach((codigo, cant) {
+        final sumar = (cant as num).toInt();
+        inventario[codigo] = (inventario[codigo] ?? 0) + sumar;
+        totalAgregadas += sumar;
+      });
+
+      notifyListeners();
+      _guardarInventarioEnDisco();
+      return totalAgregadas;
+    }
+
+    /// Comprueba si una receta cumple las reglas legales (50 principales + 0-5 Digi-Eggs + límites de copias)
+    ResultadoConversionReceta validarRecetaParaDeck(Map cartasReceta) {
+      final errores = [];
+      int totalMain = 0;
+      int totalEggs = 0;
+
+      final mapaLimpio = <String, int>{};
+      cartasReceta.forEach((k, v) {
+        final cant = (v as num).toInt();
+        if (cant > 0) mapaLimpio[k.toString()] = cant;
+      });
+
+      mapaLimpio.forEach((codigo, cant) {
+        if (esDigiEgg(codigo)) {
+          totalEggs += cant;
+        } else {
+          totalMain += cant;
+        }
+
+        final maxPermitidas = maxCopiasCarta(codigo);
+        if (maxPermitidas == 0) {
+          errores.add('$codigo está prohibida (0 copias permitidas).');
+        } else if (cant > maxPermitidas) {
+          errores.add(
+            '$codigo tiene $cant copias (máximo legal: $maxPermitidas).',
+          );
+        }
+      });
+
+      if (totalMain != 50) {
+        errores.add(
+          'El mazo principal debe tener exactamente 50 cartas (tiene $totalMain).',
+        );
+      }
+
+      if (totalEggs > 5) {
+        errores.add(
+          'El mazo de Digi-Eggs admite entre 0 y 5 cartas (tiene $totalEggs).',
+        );
+      }
+
+      errores.addAll(validarCombinacionesDeck(mapaLimpio));
+
+      return ResultadoConversionReceta(
+        exito: errores.isEmpty,
+        errores: errores,
+      );
+    }
+
+    /// Convierte una receta válida en un deck guardado
+    ResultadoConversionReceta convertirRecetaADeck(
+      String nombreReceta, {
+      String? nombreDeck,
+    }) {
+      final cartasReceta = recetas[nombreReceta];
+      if (cartasReceta == null) {
+        return const ResultadoConversionReceta(
+          exito: false,
+          errores: ['No se encontró la receta seleccionada.'],
+        );
+      }
+
+      final validacion = validarRecetaParaDeck(cartasReceta);
+      if (!validacion.exito) return validacion;
+
+      final destino = (nombreDeck != null && nombreDeck.trim().isNotEmpty)
+          ? nombreDeck.trim()
+          : nombreReceta;
+
+      guardarDeck(destino, Map<String, int>.from(cartasReceta));
+      return validacion;
+    }
+
+  // ==================== INVENTARIOS LOCALES ====================
 
   void sumarAlInventario(Map<String, int> cartas) {
+    sumarAlInventarioEnPerfil(inventarioSeleccionado, cartas);
+  }
+
+  void sumarAlInventarioEnPerfil(String? perfil, Map<String, int> cartas) {
+    if (perfil == null || perfil == claveBD) {
+      cartas.forEach((codigo, cantidad) {
+        inventario[codigo] = (inventario[codigo] ?? 0) + cantidad;
+      });
+      notifyListeners();
+      _guardarInventarioEnDisco();
+      return;
+    }
+
+    if (esClaveNube(perfil)) {
+      final codigoNube = codigoDesdeClaveNube(perfil);
+      if (!puedeEditarNubeAhora(codigoNube)) return;
+      final invNube = inventariosNube[codigoNube];
+      if (invNube == null) return;
+      cartas.forEach((codigo, cantidad) {
+        invNube.cartas[codigo] = (invNube.cartas[codigo] ?? 0) + cantidad;
+      });
+      notifyListeners();
+      _guardarInventariosNubeEnDisco();
+      nubeService.guardarCartasNube(
+        codigo: codigoNube,
+        cartas: invNube.cartas,
+      );
+      return;
+    }
+
+    final mapa = otrosInventarios.putIfAbsent(perfil, () => {});
     cartas.forEach((codigo, cantidad) {
-      inventario[codigo] = (inventario[codigo] ?? 0) + cantidad;
+      mapa[codigo] = (mapa[codigo] ?? 0) + cantidad;
     });
     notifyListeners();
-    _guardarInventarioEnDisco();
+    _guardarOtrosInventariosEnDisco();
   }
 
   void ajustarStockInventario(String codigo, int delta) {
-    final nuevo = (inventario[codigo] ?? 0) + delta;
+    ajustarStockEnPerfil(null, codigo, delta);
+  }
+
+  void ajustarStockEnPerfil(String? perfil, String codigo, int delta) {
+    if (perfil == null || perfil == claveBD) {
+      final nuevo = (inventario[codigo] ?? 0) + delta;
+      if (nuevo <= 0) {
+        inventario.remove(codigo);
+      } else {
+        inventario[codigo] = nuevo;
+      }
+      notifyListeners();
+      _guardarInventarioEnDisco();
+      return;
+    }
+
+    if (esClaveNube(perfil)) {
+      final codigoNube = codigoDesdeClaveNube(perfil);
+      if (!puedeEditarNubeAhora(codigoNube)) return;
+      final invNube = inventariosNube[codigoNube];
+      if (invNube == null) return;
+      final nuevo = (invNube.cartas[codigo] ?? 0) + delta;
+      if (nuevo <= 0) {
+        invNube.cartas.remove(codigo);
+      } else {
+        invNube.cartas[codigo] = nuevo;
+      }
+      notifyListeners();
+      _guardarInventariosNubeEnDisco();
+      nubeService.guardarCartasNube(
+        codigo: codigoNube,
+        cartas: invNube.cartas,
+      );
+      return;
+    }
+
+    final mapa = otrosInventarios.putIfAbsent(perfil, () => {});
+    final nuevo = (mapa[codigo] ?? 0) + delta;
     if (nuevo <= 0) {
-      inventario.remove(codigo);
+      mapa.remove(codigo);
     } else {
-      inventario[codigo] = nuevo;
+      mapa[codigo] = nuevo;
     }
     notifyListeners();
-    _guardarInventarioEnDisco();
+    _guardarOtrosInventariosEnDisco();
   }
 
   void guardarOtroInventario(String nombre, Map<String, int> cartas) {
@@ -380,8 +652,112 @@ class AppController extends ChangeNotifier {
 
   void eliminarOtroInventario(String nombre) {
     otrosInventarios.remove(nombre);
+    if (inventarioSeleccionado == nombre) {
+      inventarioSeleccionado = null;
+    }
     notifyListeners();
     _guardarOtrosInventariosEnDisco();
+  }
+
+  // ==================== INVENTARIOS COMPARTIDOS EN LA NUBE ====================
+
+  void _suscribirInventarioNube(String codigo) {
+    _subsNube[codigo]?.cancel();
+    _subsNube[codigo] = nubeService.escucharInventario(codigo).listen((estado) {
+      estadosNube[codigo] = estado;
+      final config = inventariosNube[codigo];
+      if (config != null && estado.existeEnNube) {
+              config.cartas = Map<String, int>.from(estado.cartas);
+              _guardarInventariosNubeEnDisco();
+            }
+            notifyListeners();
+      });
+  }
+
+  bool puedeEditarNubeAhora(String codigo) {
+    final config = inventariosNube[codigo];
+    if (config == null || !config.puedeEditar) return false;
+    final estado = estadosNube[codigo];
+    return estado?.tengoElTurno(miDeviceId) ?? false;
+  }
+
+  Future<String> crearInventarioCompartidoNube({
+    required String nombre,
+    required String password,
+    Map<String, int>? cartasIniciales,
+  }) async {
+    final codigo = await nubeService.crearInventarioNube(
+      nombre: nombre,
+      password: password,
+      cartasIniciales: cartasIniciales,
+    );
+
+    inventariosNube[codigo] = InventarioNubeConfig(
+      codigo: codigo,
+      nombre: nombre.trim(),
+      puedeEditar: true,
+      cartas: Map<String, int>.from(cartasIniciales ?? {}),
+    );
+    _suscribirInventarioNube(codigo);
+    inventarioSeleccionado = '$prefijoNube$codigo';
+    notifyListeners();
+    await _guardarInventariosNubeEnDisco();
+    return codigo;
+  }
+
+  Future<bool> importarInventarioCompartidoNube({
+    required String codigo,
+    String? password,
+  }) async {
+    final res = await nubeService.importarInventarioNube(
+      codigo: codigo,
+      password: password,
+    );
+    if (res == null) return false;
+
+    final codigoLimpio = res['codigo'] as String;
+    inventariosNube[codigoLimpio] = InventarioNubeConfig(
+      codigo: codigoLimpio,
+      nombre: res['nombre'] as String,
+      puedeEditar: res['puedeEditar'] as bool,
+      cartas: Map<String, int>.from(res['cartas'] as Map<String, int>),
+    );
+    _suscribirInventarioNube(codigoLimpio);
+    inventarioSeleccionado = '$prefijoNube$codigoLimpio';
+    notifyListeners();
+    await _guardarInventariosNubeEnDisco();
+    return true;
+  }
+
+  Future<bool> tomarTurnoNube(String codigo) async {
+    final ok = await nubeService.tomarTurno(
+      codigo: codigo,
+      miDeviceId: miDeviceId,
+      miAlias: miAlias,
+    );
+    notifyListeners();
+    return ok;
+  }
+
+  Future<void> soltarTurnoNube(String codigo) async {
+    await nubeService.soltarTurno(
+      codigo: codigo,
+      miDeviceId: miDeviceId,
+    );
+    notifyListeners();
+  }
+
+  Future<void> eliminarInventarioNubeLocal(String codigo) async {
+    await soltarTurnoNube(codigo);
+    await _subsNube[codigo]?.cancel();
+    _subsNube.remove(codigo);
+    estadosNube.remove(codigo);
+    inventariosNube.remove(codigo);
+    if (inventarioSeleccionado == '$prefijoNube$codigo') {
+      inventarioSeleccionado = null;
+    }
+    notifyListeners();
+    await _guardarInventariosNubeEnDisco();
   }
 
   void combinarInventarios(String? origen, String? destino, bool borrarOrigen) {
@@ -515,4 +891,27 @@ class AppController extends ChangeNotifier {
     await _guardarOtrosInventariosEnDisco();
     await _guardarRecetasEnDisco();
   }
+
+  @override
+  void dispose() {
+    for (final sub in _subsNube.values) {
+      sub.cancel();
+    }
+    super.dispose();
+  }
+  Future<void> convertirNubeALocal(String codigo) async {
+      final config = inventariosNube[codigo];
+      if (config == null) return;
+
+      var nombreLocal = config.nombre;
+      if (otrosInventarios.containsKey(nombreLocal) ||
+          nombreLocal.toLowerCase() == 'principal') {
+        nombreLocal = '$nombreLocal (local)';
+      }
+
+      otrosInventarios[nombreLocal] = Map<String, int>.from(config.cartas);
+      await _guardarOtrosInventariosEnDisco();
+      await eliminarInventarioNubeLocal(codigo);
+      seleccionarInventario(nombreLocal);
+    }
 }

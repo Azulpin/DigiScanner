@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../controllers/app_controller.dart';
 
 /// Parsea texto con formato "4 BT2-053", "x4 BT2-053", "BT2-053 x4", etc.
 /// Devuelve el nombre detectado (si había comentario "// Digimon Deck: ...") y el mapa de cartas.
@@ -122,6 +123,8 @@ class RecetasTab extends StatelessWidget {
   final Widget Function(String) miniaturaCarta;
   final void Function(String codigo) onVerCarta;
   final void Function(String nombre) onEliminarReceta;
+  final ResultadoConversionReceta Function(String nombre)? onConvertirADeck;
+  final int Function(String nombre)? onRegistrarFaltantes;
 
   const RecetasTab({
     super.key,
@@ -133,6 +136,8 @@ class RecetasTab extends StatelessWidget {
     required this.miniaturaCarta,
     required this.onVerCarta,
     required this.onEliminarReceta,
+    this.onConvertirADeck,
+    this.onRegistrarFaltantes,
   });
 
   void _abrirDetalleReceta(BuildContext context, String nombre) {
@@ -148,6 +153,8 @@ class RecetasTab extends StatelessWidget {
         formatearCarta: formatearCarta,
         miniaturaCarta: miniaturaCarta,
         onVerCarta: onVerCarta,
+        onConvertirADeck: onConvertirADeck,
+        onRegistrarFaltantes: onRegistrarFaltantes,
       ),
     );
   }
@@ -161,7 +168,7 @@ class RecetasTab extends StatelessWidget {
         child: Padding(
           padding: EdgeInsets.all(24),
           child: Text(
-            'No tienes recetas guardadas.\nPulsa el icono de pegar código arriba para añadir un deck que quieras armar.',
+            'No tienes recetas guardadas.\nPuedes crear una desde Base de datos o pegar un código arriba.',
             textAlign: TextAlign.center,
           ),
         ),
@@ -206,7 +213,7 @@ class RecetasTab extends StatelessWidget {
 }
 
 // ============================================================================
-// DETALLE DE RECETA CON COMPARADOR MULTI-INVENTARIO
+// DETALLE DE RECETA CON COMPARADOR MULTI-INVENTARIO Y CONVERSIÓN A DECK
 // ============================================================================
 class RecetaDetailSheet extends StatefulWidget {
   final String nombre;
@@ -217,6 +224,8 @@ class RecetaDetailSheet extends StatefulWidget {
   final String Function(String) formatearCarta;
   final Widget Function(String) miniaturaCarta;
   final void Function(String codigo) onVerCarta;
+  final ResultadoConversionReceta Function(String nombre)? onConvertirADeck;
+  final int Function(String nombre)? onRegistrarFaltantes;
 
   const RecetaDetailSheet({
     super.key,
@@ -228,6 +237,8 @@ class RecetaDetailSheet extends StatefulWidget {
     required this.formatearCarta,
     required this.miniaturaCarta,
     required this.onVerCarta,
+    this.onConvertirADeck,
+    this.onRegistrarFaltantes,
   });
 
   @override
@@ -264,6 +275,17 @@ class _RecetaDetailSheetState extends State<RecetaDetailSheet> {
     return total;
   }
 
+  int _faltantesEnPrincipal() {
+    int faltan = 0;
+    widget.cartas.forEach((cod, nec) {
+      final enPrincipal = widget.inventarioPrincipal[cod] ?? 0;
+      if (nec > enPrincipal) {
+        faltan += (nec - enPrincipal);
+      }
+    });
+    return faltan;
+  }
+
   String? _desglosePorPerfil(String codigo) {
     if (_seleccionados.length <= 1) return null;
     final partes = <String>[];
@@ -284,6 +306,84 @@ class _RecetaDetailSheetState extends State<RecetaDetailSheet> {
     setState(() {
       _seleccionados = {_clavePrincipal, ...widget.otrosInventarios.keys};
     });
+  }
+
+  Future<void> _manejarRegistrarFaltantes() async {
+    final fn = widget.onRegistrarFaltantes;
+    if (fn == null) return;
+
+    final faltan = _faltantesEnPrincipal();
+    if (faltan <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'Ya tienes todas las cartas de esta receta en tu inventario Principal.'),
+        ),
+      );
+      return;
+    }
+
+    final confirmar = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Registrar cartas faltantes'),
+        content: Text(
+          '¿Añadir automáticamente las $faltan copias que faltan de "${widget.nombre}" a tu inventario Principal?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Registrar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmar != true || !mounted) return;
+
+    final agregadas = fn(widget.nombre);
+    setState(() {});
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Se registraron $agregadas cartas que faltaban en tu inventario Principal.',
+        ),
+      ),
+    );
+  }
+
+  void _manejarConvertirADeck() {
+    final fn = widget.onConvertirADeck;
+    if (fn == null) return;
+
+    final res = fn(widget.nombre);
+    if (res.exito) {
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Deck "${widget.nombre}" creado correctamente.'),
+        ),
+      );
+    } else {
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('No se puede convertir a Deck'),
+          content: Text('• ${res.errores.join('\n• ')}'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Entendido'),
+            ),
+          ],
+        ),
+      );
+    }
   }
 
   Widget _construirSeccion(String titulo, List<String> codigos) {
@@ -319,6 +419,7 @@ class _RecetaDetailSheetState extends State<RecetaDetailSheet> {
           return ListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
+            onTap: () => widget.onVerCarta(codigo),
             leading: widget.miniaturaCarta(codigo),
             title: Text(widget.formatearCarta(codigo)),
             subtitle: desglose != null
@@ -360,6 +461,7 @@ class _RecetaDetailSheetState extends State<RecetaDetailSheet> {
       totalCubiertas += tengo > nec ? nec : tengo;
     });
     final faltan = totalNecesarias - totalCubiertas;
+    final faltanPrincipal = _faltantesEnPrincipal();
 
     final otrosNombres = widget.otrosInventarios.keys.toList()..sort();
     final todosActivos =
@@ -453,6 +555,30 @@ class _RecetaDetailSheetState extends State<RecetaDetailSheet> {
                 ],
               ),
             ),
+            if (widget.onConvertirADeck != null ||
+                widget.onRegistrarFaltantes != null) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (widget.onConvertirADeck != null)
+                    FilledButton.icon(
+                      onPressed: _manejarConvertirADeck,
+                      icon: const Icon(Icons.style, size: 18),
+                      label: const Text('Convertir a Deck'),
+                    ),
+                  if (widget.onRegistrarFaltantes != null)
+                    OutlinedButton.icon(
+                      onPressed: faltanPrincipal == 0
+                          ? null
+                          : _manejarRegistrarFaltantes,
+                      icon: const Icon(Icons.inventory_2_outlined, size: 18),
+                      label: const Text('Ya tengo las cartas que faltan'),
+                    ),
+                ],
+              ),
+            ],
             const Divider(),
             Expanded(
               child: ListView(

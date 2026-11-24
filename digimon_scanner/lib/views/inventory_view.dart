@@ -2,13 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../controllers/app_controller.dart';
 import '../widgets/card_widgets.dart';
 import 'ajustes_view.dart';
 import 'transferencias_view.dart';
-import 'ajustes_view.dart';
 
 class InventoryView extends StatefulWidget {
   final AppController ctrl;
@@ -29,23 +29,40 @@ class InventoryView extends StatefulWidget {
 }
 
 class _InventoryViewState extends State<InventoryView> {
-  static const String _claveBD = '__BASE_DE_DATOS__';
-
   final TextEditingController _searchCtrl = TextEditingController();
   String _busqueda = '';
   bool _vistaCuadricula = false;
   bool _soloCopiaUnica = false;
-  String? _perfilActivo;
+  bool _modoCrearReceta = false;
+  final Map<String, int> _borradorReceta = {};
 
-  bool get _esBaseDeDatos => _perfilActivo == _claveBD;
+  String? get _perfilActivo => widget.ctrl.inventarioSeleccionado;
+
+  bool get _esBaseDeDatos => _perfilActivo == AppController.claveBD;
+
+  bool get _esNube => widget.ctrl.esClaveNube(_perfilActivo);
+
+  String? get _codigoNubeActivo =>
+      _esNube ? widget.ctrl.codigoDesdeClaveNube(_perfilActivo!) : null;
 
   Map<String, int> get _invActual {
     if (widget.inventarioExterno != null) return widget.inventarioExterno!;
     if (_perfilActivo == null || _esBaseDeDatos) return widget.ctrl.inventario;
+    if (_esNube) {
+      return widget.ctrl.inventariosNube[_codigoNubeActivo]?.cartas ?? {};
+    }
     return widget.ctrl.otrosInventarios[_perfilActivo] ?? {};
   }
 
-  bool get _esSoloLectura => widget.soloLectura || _perfilActivo != null;
+  bool get _esSoloLectura {
+    if (widget.soloLectura) return true;
+    if (_esBaseDeDatos) return true;
+    if (_esNube) {
+      final cod = _codigoNubeActivo;
+      return cod == null || !widget.ctrl.puedeEditarNubeAhora(cod);
+    }
+    return false;
+  }
 
   @override
   void dispose() {
@@ -80,6 +97,713 @@ class _InventoryViewState extends State<InventoryView> {
     return count;
   }
 
+  // ==================== MENÚ DEL BOTÓN "+" ====================
+
+  Future<void> _mostrarMenuMasInventarios() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(
+              title: Text(
+                'Añadir inventario',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.folder_outlined),
+              title: const Text('Nuevo inventario local'),
+              subtitle: const Text(
+                  'Ej: Cartas de la comunidad, cambios o carpeta aparte'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _dialogoNuevoInventarioLocal();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.cloud_upload_outlined),
+              title: const Text('Crear lista compartida en la nube'),
+              subtitle: const Text(
+                  'Genera un código para ver en vivo y una contraseña para editar'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _dialogoCrearInventarioNube();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.cloud_download_outlined),
+              title: const Text('Importar lista compartida'),
+              subtitle: const Text(
+                  'Sin contraseña = solo lectura • Con contraseña = editable por turnos'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _dialogoImportarInventarioNube();
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _dialogoNuevoInventarioLocal() async {
+    final ctrlNombre = TextEditingController();
+    final nombre = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Nuevo inventario local'),
+        content: TextField(
+          controller: ctrlNombre,
+          autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(
+            labelText: 'Nombre del inventario',
+            hintText: 'Ej: Comunidad, Cambios...',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrlNombre.text.trim()),
+            child: const Text('Crear'),
+          ),
+        ],
+      ),
+    );
+
+    if (nombre == null || nombre.isEmpty) return;
+    if (nombre == AppController.claveBD ||
+        widget.ctrl.esClaveNube(nombre) ||
+        nombre.toLowerCase() == 'principal') {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Ese nombre está reservado.')),
+        );
+      }
+      return;
+    }
+
+    if (!widget.ctrl.otrosInventarios.containsKey(nombre)) {
+      widget.ctrl.guardarOtroInventario(nombre, {});
+    }
+    widget.ctrl.seleccionarInventario(nombre);
+  }
+
+  Future<void> _dialogoCrearInventarioNube() async {
+    final ctrlNombre = TextEditingController();
+    final ctrlPass = TextEditingController();
+    final ctrlAlias = TextEditingController(text: widget.ctrl.miAlias);
+    String origenCopia = '__VACIO__';
+
+    final confirmar = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setStateDlg) => AlertDialog(
+          title: const Text('Crear lista en la nube'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: ctrlNombre,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Nombre de la lista',
+                    hintText: 'Ej: Pool Comunidad Ourense',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: ctrlPass,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Contraseña de edición',
+                    hintText: 'Necesaria para modificar cartas',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: ctrlAlias,
+                  decoration: const InputDecoration(
+                    labelText: 'Tu nombre visible al editar',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: origenCopia,
+                  decoration: const InputDecoration(
+                    labelText: 'Contenido inicial',
+                  ),
+                  items: [
+                    const DropdownMenuItem(
+                      value: '__VACIO__',
+                      child: Text('Lista vacía'),
+                    ),
+                    const DropdownMenuItem(
+                      value: '__PRINCIPAL__',
+                      child: Text('Copiar desde Principal'),
+                    ),
+                    ...widget.ctrl.otrosInventarios.keys.map(
+                      (k) => DropdownMenuItem(
+                        value: k,
+                        child: Text('Copiar desde $k'),
+                      ),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setStateDlg(() => origenCopia = v);
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Crear y publicar'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmar != true) return;
+    final nombre = ctrlNombre.text.trim();
+    final pass = ctrlPass.text.trim();
+    if (nombre.isEmpty || pass.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('Debes indicar un nombre y una contraseña.')),
+        );
+      }
+      return;
+    }
+
+    await widget.ctrl.actualizarAlias(ctrlAlias.text);
+
+    Map<String, int>? iniciales;
+    if (origenCopia == '__PRINCIPAL__') {
+      iniciales = widget.ctrl.inventario;
+    } else if (origenCopia != '__VACIO__') {
+      iniciales = widget.ctrl.otrosInventarios[origenCopia];
+    }
+
+    try {
+      final codigo = await widget.ctrl.crearInventarioCompartidoNube(
+        nombre: nombre,
+        password: pass,
+        cartasIniciales: iniciales,
+      );
+      if (!mounted) return;
+      await Clipboard.setData(ClipboardData(text: codigo));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Lista creada. Código $codigo copiado al portapapeles.'),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al crear lista en la nube: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _dialogoImportarInventarioNube({String? codigoPrefijado}) async {
+    final ctrlCodigo = TextEditingController(text: codigoPrefijado ?? '');
+    final ctrlPass = TextEditingController();
+    final ctrlAlias = TextEditingController(text: widget.ctrl.miAlias);
+
+    final confirmar = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(codigoPrefijado != null
+            ? 'Desbloquear edición'
+            : 'Importar lista compartida'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: ctrlCodigo,
+                readOnly: codigoPrefijado != null,
+                textCapitalization: TextCapitalization.characters,
+                decoration: const InputDecoration(
+                  labelText: 'Código de la lista',
+                  hintText: 'Ej: DIGI-8K2P9',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: ctrlPass,
+                obscureText: true,
+                autofocus: codigoPrefijado != null,
+                decoration: const InputDecoration(
+                  labelText: 'Contraseña (opcional)',
+                  hintText: 'Vacío = solo lectura en tiempo real',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: ctrlAlias,
+                decoration: const InputDecoration(
+                  labelText: 'Tu nombre visible al editar',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Conectar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmar != true) return;
+    final codigo = ctrlCodigo.text.trim();
+    if (codigo.isEmpty) return;
+
+    await widget.ctrl.actualizarAlias(ctrlAlias.text);
+
+    try {
+      final ok = await widget.ctrl.importarInventarioCompartidoNube(
+        codigo: codigo,
+        password: ctrlPass.text,
+      );
+      if (!mounted) return;
+      if (!ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('No existe ninguna lista con ese código.')),
+        );
+      }
+    } on FormatException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Contraseña incorrecta.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al conectar: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmarBorrarInventario(String nombre) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Eliminar inventario'),
+        content: Text('¿Seguro que quieres eliminar "$nombre"?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      widget.ctrl.eliminarOtroInventario(nombre);
+    }
+  }
+
+  Future<void> _confirmarSalirNube(String codigo, String nombre) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Quitar lista compartida'),
+        content: Text(
+          '¿Quitar "$nombre" ($codigo) de tu dispositivo? Podrás volver a importarla más tarde con su código.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Quitar'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await widget.ctrl.eliminarInventarioNubeLocal(codigo);
+    }
+  }
+
+  // ==================== REGISTRO MANUAL Y RECETAS EN BD ====================
+
+  Future<void> _dialogoRegistrarPorCodigo() async {
+    final ctrlCodigo = TextEditingController();
+    int cantidad = 1;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setStateDlg) {
+          final codigo = ctrlCodigo.text.trim().toUpperCase();
+          final existe =
+              codigo.isNotEmpty && widget.ctrl.catalogo.containsKey(codigo);
+
+          return AlertDialog(
+            title: const Text('Registrar carta por código'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: ctrlCodigo,
+                    autofocus: true,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(
+                      labelText: 'Código de carta',
+                      hintText: 'Ej: BT1-084, EX2-007...',
+                    ),
+                    onChanged: (_) => setStateDlg(() {}),
+                  ),
+                  const SizedBox(height: 12),
+                  if (codigo.isNotEmpty)
+                    existe
+                        ? ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: CardThumbnail(
+                                ctrl: widget.ctrl, codigo: codigo),
+                            title: Text(
+                              widget.ctrl.formatearCarta(codigo),
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 13),
+                            ),
+                            subtitle: Text(
+                              'En este inventario: ${_invActual[codigo] ?? 0}',
+                            ),
+                          )
+                        : const Text(
+                            'Código no encontrado en la base de datos.',
+                            style: TextStyle(color: Colors.red, fontSize: 13),
+                          ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.remove_circle_outline),
+                        onPressed: cantidad > 1
+                            ? () => setStateDlg(() => cantidad--)
+                            : null,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Text(
+                          'x$cantidad',
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.add_circle_outline),
+                        onPressed: () => setStateDlg(() => cantidad++),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cerrar'),
+              ),
+              FilledButton(
+                onPressed: !existe
+                    ? null
+                    : () {
+                        widget.ctrl.sumarAlInventarioEnPerfil(
+                          _perfilActivo,
+                          {codigo: cantidad},
+                        );
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Añadida x$cantidad ${widget.ctrl.formatearCarta(codigo)}',
+                            ),
+                          ),
+                        );
+                        ctrlCodigo.clear();
+                        setStateDlg(() => cantidad = 1);
+                      },
+                child: const Text('Registrar'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _guardarBorradorComoReceta() async {
+    if (_borradorReceta.isEmpty) return;
+    final ctrlNombre = TextEditingController();
+
+    final nombre = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Guardar receta'),
+        content: TextField(
+          controller: ctrlNombre,
+          autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(
+            labelText: 'Nombre de la receta',
+            hintText: 'Ej: Imperialdramon BT16',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrlNombre.text.trim()),
+            child: const Text('Guardar'),
+          ),
+        ],
+      ),
+    );
+
+    if (nombre == null || nombre.isEmpty) return;
+
+    widget.ctrl.guardarReceta(nombre, Map<String, int>.from(_borradorReceta));
+    setState(() {
+      _modoCrearReceta = false;
+      _borradorReceta.clear();
+    });
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Receta "$nombre" guardada.')),
+      );
+    }
+  }
+
+  // ==================== BANNER NUBE ====================
+
+  Widget _construirBannerNube() {
+    final codigo = _codigoNubeActivo;
+    if (codigo == null) return const SizedBox.shrink();
+    final config = widget.ctrl.inventariosNube[codigo];
+    if (config == null) return const SizedBox.shrink();
+
+    final colors = Theme.of(context).colorScheme;
+    final estado = widget.ctrl.estadosNube[codigo];
+
+    if (estado != null && !estado.existeEnNube) {
+      return Container(
+        margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: colors.errorContainer,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.cloud_off, size: 18, color: colors.onErrorContainer),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Lista borrada de la nube tras 4 meses sin cambios.',
+                style: TextStyle(fontSize: 12, color: colors.onErrorContainer),
+              ),
+            ),
+            FilledButton.tonal(
+              onPressed: () => widget.ctrl.convertirNubeALocal(codigo),
+              child: const Text('Guardar local'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (!config.puedeEditar) {
+      return Container(
+        margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: colors.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.visibility_outlined, size: 18),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Solo lectura en vivo • $codigo',
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: () =>
+                  _dialogoImportarInventarioNube(codigoPrefijado: codigo),
+              icon: const Icon(Icons.key, size: 16),
+              label: const Text('Editar'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final ocupadoPorOtro =
+        estado?.estaBloqueadoPorOtro(widget.ctrl.miDeviceId) ?? false;
+    final tengoTurno = estado?.tengoElTurno(widget.ctrl.miDeviceId) ?? false;
+
+    if (ocupadoPorOtro) {
+      final quien = estado?.editorActualNombre ?? 'otro usuario';
+      return Container(
+        margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: colors.errorContainer,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.hourglass_top, size: 18, color: colors.onErrorContainer),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Editando: $quien. Esperando turno...',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: colors.onErrorContainer,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (tengoTurno) {
+      return Container(
+        margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: colors.primaryContainer,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.edit, size: 18, color: colors.onPrimaryContainer),
+            const SizedBox(width: 8),
+            Expanded(
+              child: InkWell(
+                onTap: () {
+                  Clipboard.setData(ClipboardData(text: codigo));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Código $codigo copiado')),
+                  );
+                },
+                child: Text(
+                  'Tu turno activo • $codigo (copiar)',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.onPrimaryContainer,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+            FilledButton.tonal(
+              onPressed: () => widget.ctrl.soltarTurnoNube(codigo),
+              child: const Text('Soltar turno'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: colors.secondaryContainer,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.lock_open, size: 18, color: colors.onSecondaryContainer),
+          const SizedBox(width: 8),
+          Expanded(
+            child: InkWell(
+              onTap: () {
+                Clipboard.setData(ClipboardData(text: codigo));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Código $codigo copiado')),
+                );
+              },
+              child: Text(
+                'Disponible • $codigo (copiar)',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: colors.onSecondaryContainer,
+                ),
+              ),
+            ),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final ok = await widget.ctrl.tomarTurnoNube(codigo);
+              if (!ok && mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                        'Otro usuario acaba de tomar el turno. Espera a que termine.'),
+                  ),
+                );
+              }
+            },
+            child: const Text('Tomar turno'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ==================== COMPARTIR / RESPALDOS JSON ====================
+
   Future<void> _compartirInventario() async {
     if (_esBaseDeDatos) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -100,7 +824,9 @@ class _InventoryViewState extends State<InventoryView> {
 
       final dir = await getTemporaryDirectory();
       final fecha = DateTime.now().toIso8601String().substring(0, 10);
-      final nombre = _perfilActivo ?? 'inventario';
+      final nombre = _esNube
+          ? (widget.ctrl.inventariosNube[_codigoNubeActivo]?.nombre ?? 'nube')
+          : (_perfilActivo ?? 'inventario');
       final file = File('${dir.path}/digimon_${nombre}_$fecha.json');
       await file.writeAsString(jsonEncode(payload));
 
@@ -171,7 +897,7 @@ class _InventoryViewState extends State<InventoryView> {
 
       if (nombrePerfil != null && nombrePerfil.isNotEmpty) {
         widget.ctrl.guardarOtroInventario(nombrePerfil, invExterno);
-        setState(() => _perfilActivo = nombrePerfil);
+        widget.ctrl.seleccionarInventario(nombrePerfil);
         return;
       }
 
@@ -248,6 +974,8 @@ class _InventoryViewState extends State<InventoryView> {
     }
   }
 
+  // ==================== LISTADO Y CUADRÍCULA DE CARTAS ====================
+
   Widget _construirListaExpansion(List<String> codigos) {
     final esInventarioPrincipal =
         widget.inventarioExterno == null && _perfilActivo == null;
@@ -258,14 +986,18 @@ class _InventoryViewState extends State<InventoryView> {
         final maxCopias = widget.ctrl.maxCopiasCarta(codigo);
         final faltaEnBD = _esBaseDeDatos && cantidad == 0;
         final regla = widget.ctrl.infoReglaCarta(codigo);
+        final enBorrador = _borradorReceta[codigo] ?? 0;
 
-        final enUso = esInventarioPrincipal ? widget.ctrl.copiasEnDecks(codigo) : 0;
+        final enUso =
+            esInventarioPrincipal ? widget.ctrl.copiasEnDecks(codigo) : 0;
         final disponibles = esInventarioPrincipal
             ? widget.ctrl.copiasDisponibles(codigo)
             : cantidad;
 
         return Opacity(
-          opacity: faltaEnBD ? 0.45 : 1.0,
+          opacity: (faltaEnBD && !(_modoCrearReceta && enBorrador > 0))
+              ? 0.45
+              : 1.0,
           child: ListTile(
             dense: true,
             leading: CardThumbnail(ctrl: widget.ctrl, codigo: codigo),
@@ -300,45 +1032,81 @@ class _InventoryViewState extends State<InventoryView> {
                     ],
                   )
                 : null,
-            trailing: _soloCopiaUnica
-                ? Icon(
-                    cantidad > 0
-                        ? Icons.check_circle
-                        : Icons.radio_button_unchecked,
-                    color: cantidad > 0 ? Colors.green : Colors.grey,
-                    size: 22,
-                  )
-                : _esSoloLectura
-                    ? Text(
-                        '$cantidad/$maxCopias',
-                        style: TextStyle(
+            trailing: (_esBaseDeDatos && _modoCrearReceta)
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.remove_circle_outline),
+                        onPressed: enBorrador <= 0
+                            ? null
+                            : () {
+                                setState(() {
+                                  if (enBorrador == 1) {
+                                    _borradorReceta.remove(codigo);
+                                  } else {
+                                    _borradorReceta[codigo] = enBorrador - 1;
+                                  }
+                                });
+                              },
+                      ),
+                      Text(
+                        '$enBorrador/$maxCopias',
+                        style: const TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.bold,
-                          color: faltaEnBD ? Colors.grey : null,
                         ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.add_circle_outline),
+                        onPressed: enBorrador >= maxCopias
+                            ? null
+                            : () => setState(
+                                () => _borradorReceta[codigo] = enBorrador + 1),
+                      ),
+                    ],
+                  )
+                : _soloCopiaUnica
+                    ? Icon(
+                        cantidad > 0
+                            ? Icons.check_circle
+                            : Icons.radio_button_unchecked,
+                        color: cantidad > 0 ? Colors.green : Colors.grey,
+                        size: 22,
                       )
-                    : Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.remove_circle_outline),
-                            onPressed: () =>
-                                widget.ctrl.ajustarStockInventario(codigo, -1),
-                          ),
-                          Text(
+                    : _esSoloLectura
+                        ? Text(
                             '$cantidad/$maxCopias',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.bold,
+                              color: faltaEnBD ? Colors.grey : null,
                             ),
+                          )
+                        : Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: const Icon(Icons.remove_circle_outline),
+                                onPressed: () => widget.ctrl
+                                    .ajustarStockEnPerfil(
+                                        _perfilActivo, codigo, -1),
+                              ),
+                              Text(
+                                '$cantidad/$maxCopias',
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.add_circle_outline),
+                                onPressed: () => widget.ctrl
+                                    .ajustarStockEnPerfil(
+                                        _perfilActivo, codigo, 1),
+                              ),
+                            ],
                           ),
-                          IconButton(
-                            icon: const Icon(Icons.add_circle_outline),
-                            onPressed: () =>
-                                widget.ctrl.ajustarStockInventario(codigo, 1),
-                          ),
-                        ],
-                      ),
           ),
         );
       }).toList(),
@@ -452,10 +1220,14 @@ class _InventoryViewState extends State<InventoryView> {
 
   @override
   Widget build(BuildContext context) {
-    if (_perfilActivo != null &&
+    final perfil = _perfilActivo;
+    if (perfil != null &&
         !_esBaseDeDatos &&
-        !widget.ctrl.otrosInventarios.containsKey(_perfilActivo)) {
-      _perfilActivo = null;
+        !_esNube &&
+        !widget.ctrl.otrosInventarios.containsKey(perfil)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.ctrl.seleccionarInventario(null);
+      });
     }
 
     final query = _busqueda.trim().toLowerCase();
@@ -482,20 +1254,24 @@ class _InventoryViewState extends State<InventoryView> {
     final totalCopias = _invActual.values.fold(0, (a, b) => a + b);
     final totalUnicas = _invActual.length;
     final otrosNombres = widget.ctrl.otrosInventarios.keys.toList()..sort();
+    final nubeConfigs = widget.ctrl.inventariosNube.values.toList()
+      ..sort((a, b) => a.nombre.compareTo(b.nombre));
+
+    final tituloAppBar = widget.tituloExterno != null
+        ? '${widget.tituloExterno} ($totalCopias)'
+        : _esBaseDeDatos
+            ? 'Base de datos (${widget.ctrl.catalogo.length})'
+            : _esNube
+                ? '${widget.ctrl.inventariosNube[_codigoNubeActivo]?.nombre ?? 'Nube'} ($totalCopias)'
+                : perfil != null
+                    ? '$perfil ($totalCopias)'
+                    : _soloCopiaUnica
+                        ? 'Colección ($totalUnicas únicas)'
+                        : 'Inventario ($totalCopias)';
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(
-          widget.tituloExterno != null
-              ? '${widget.tituloExterno} ($totalCopias)'
-              : _esBaseDeDatos
-                  ? 'Base de datos (${widget.ctrl.catalogo.length})'
-                  : _perfilActivo != null
-                      ? '$_perfilActivo ($totalCopias)'
-                      : _soloCopiaUnica
-                          ? 'Colección ($totalUnicas únicas)'
-                          : 'Inventario ($totalCopias)',
-        ),
+        title: Text(tituloAppBar),
         actions: [
           IconButton(
             tooltip: _soloCopiaUnica
@@ -562,7 +1338,7 @@ class _InventoryViewState extends State<InventoryView> {
                   child: ListTile(
                     dense: true,
                     leading: Icon(Icons.share),
-                    title: Text('Compartir inventario actual'),
+                    title: Text('Compartir inventario actual (JSON)'),
                   ),
                 ),
                 PopupMenuItem(
@@ -570,7 +1346,7 @@ class _InventoryViewState extends State<InventoryView> {
                   child: ListTile(
                     dense: true,
                     leading: Icon(Icons.folder_shared),
-                    title: Text('Abrir / guardar otro inventario'),
+                    title: Text('Abrir / guardar archivo JSON'),
                   ),
                 ),
                 PopupMenuDivider(),
@@ -631,8 +1407,23 @@ class _InventoryViewState extends State<InventoryView> {
                 children: [
                   ChoiceChip(
                     label: const Text('Principal'),
-                    selected: _perfilActivo == null,
-                    onSelected: (_) => setState(() => _perfilActivo = null),
+                    selected: perfil == null,
+                    onSelected: (_) {
+                      setState(() {
+                        _modoCrearReceta = false;
+                        _borradorReceta.clear();
+                      });
+                      widget.ctrl.seleccionarInventario(null);
+                    },
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: ActionChip(
+                      tooltip: 'Añadir inventario local o compartido',
+                      label: const Icon(Icons.add, size: 18),
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      onPressed: _mostrarMenuMasInventarios,
+                    ),
                   ),
                   Padding(
                     padding: const EdgeInsets.only(left: 6),
@@ -640,25 +1431,79 @@ class _InventoryViewState extends State<InventoryView> {
                       avatar: const Icon(Icons.menu_book, size: 16),
                       label: const Text('Base de datos'),
                       selected: _esBaseDeDatos,
-                      onSelected: (_) =>
-                          setState(() => _perfilActivo = _claveBD),
+                      onSelected: (_) => widget.ctrl
+                          .seleccionarInventario(AppController.claveBD),
                     ),
                   ),
                   ...otrosNombres.map((nombre) => Padding(
                         padding: const EdgeInsets.only(left: 6),
                         child: InputChip(
                           label: Text(nombre),
-                          selected: _perfilActivo == nombre,
-                          onSelected: (_) =>
-                              setState(() => _perfilActivo = nombre),
-                          onDeleted: () {
-                            widget.ctrl.eliminarOtroInventario(nombre);
-                            if (_perfilActivo == nombre) {
-                              setState(() => _perfilActivo = null);
-                            }
+                          selected: perfil == nombre,
+                          onSelected: (_) {
+                            setState(() {
+                              _modoCrearReceta = false;
+                              _borradorReceta.clear();
+                            });
+                            widget.ctrl.seleccionarInventario(nombre);
                           },
+                          onDeleted: () => _confirmarBorrarInventario(nombre),
                         ),
                       )),
+                  ...nubeConfigs.map((cfg) {
+                    final clave = '${AppController.prefijoNube}${cfg.codigo}';
+                    return Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: InputChip(
+                        avatar: Icon(
+                          cfg.puedeEditar
+                              ? Icons.cloud_done_outlined
+                              : Icons.visibility_outlined,
+                          size: 16,
+                        ),
+                        label: Text(cfg.nombre),
+                        selected: perfil == clave,
+                        onSelected: (_) {
+                          setState(() {
+                            _modoCrearReceta = false;
+                            _borradorReceta.clear();
+                          });
+                          widget.ctrl.seleccionarInventario(clave);
+                        },
+                        onDeleted: () =>
+                            _confirmarSalirNube(cfg.codigo, cfg.nombre),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+          if (!widget.soloLectura && _esNube) _construirBannerNube(),
+          if (!widget.soloLectura && _esBaseDeDatos)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _modoCrearReceta
+                          ? 'Selecciona cartas con + y -'
+                          : 'Explora el catálogo o crea una receta',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed: () {
+                      setState(() {
+                        _modoCrearReceta = !_modoCrearReceta;
+                        if (_modoCrearReceta) _vistaCuadricula = false;
+                        if (!_modoCrearReceta) _borradorReceta.clear();
+                      });
+                    },
+                    icon: Icon(
+                        _modoCrearReceta ? Icons.close : Icons.receipt_long),
+                    label: Text(_modoCrearReceta ? 'Cancelar' : 'Crear receta'),
+                  ),
                 ],
               ),
             ),
@@ -718,7 +1563,7 @@ class _InventoryViewState extends State<InventoryView> {
 
                           return ExpansionTile(
                             key: ValueKey(
-                                'exp_${_perfilActivo}_${exp}_$expandirAuto'),
+                                'exp_${perfil}_${exp}_$expandirAuto'),
                             initiallyExpanded: expandirAuto,
                             title: Text(
                               exp,
@@ -739,6 +1584,63 @@ class _InventoryViewState extends State<InventoryView> {
           ),
         ],
       ),
+      floatingActionButton:
+          (!widget.soloLectura && !_esBaseDeDatos && !_esSoloLectura)
+              ? FloatingActionButton.extended(
+                  onPressed: _dialogoRegistrarPorCodigo,
+                  icon: const Icon(Icons.add_card),
+                  label: const Text('Por código'),
+                )
+              : null,
+      bottomNavigationBar: (_esBaseDeDatos && _modoCrearReceta)
+          ? SafeArea(
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  border: Border(
+                    top: BorderSide(
+                      color: Theme.of(context).dividerColor,
+                    ),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Builder(
+                        builder: (_) {
+                          int eggs = 0;
+                          int main = 0;
+                          _borradorReceta.forEach((cod, cant) {
+                            if (widget.ctrl.esDigiEgg(cod)) {
+                              eggs += cant;
+                            } else {
+                              main += cant;
+                            }
+                          });
+                          return Text(
+                            'Digi-Eggs: $eggs/5  •  Deck: $main/50',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    FilledButton.icon(
+                      onPressed: _borradorReceta.isEmpty
+                          ? null
+                          : _guardarBorradorComoReceta,
+                      icon: const Icon(Icons.save),
+                      label: const Text('Guardar receta'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : null,
     );
   }
 }
