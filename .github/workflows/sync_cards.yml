@@ -1,0 +1,60 @@
+name: Sync cards.json to DigiScanner-release
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'digimon_scanner/assets/cards.json'
+
+jobs:
+  sync_cards:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar repo privado
+        uses: actions/checkout@v4
+        with:
+          path: private_repo
+
+      - name: Descargar repo público (DigiScanner-release)
+        uses: actions/checkout@v4
+        with:
+          repository: Azulpin/DigiScanner-release
+          ref: main
+          token: ${{ secrets.RELEASE_PAT }}
+          path: release_repo
+
+      - name: Copiar cards.json y subir versión en metadata.json
+        run: |
+          python3 -c "import json; json.load(open('private_repo/digimon_scanner/assets/cards.json'))"
+          cp private_repo/digimon_scanner/assets/cards.json release_repo/cards.json
+
+          cd release_repo
+          if git diff --quiet cards.json; then
+            echo "cards.json no tiene cambios respecto al repo público."
+            exit 0
+          fi
+
+          python3 - << 'EOF'
+          import json
+          path = "metadata.json"
+          try:
+              with open(path, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          except FileNotFoundError:
+              data = {"version": 0}
+
+          data["version"] = int(data.get("version", 0)) + 1
+
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          print(f"Nueva versión de DB: {data['version']}")
+          EOF
+
+          git config user.name "DigiScanner Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add cards.json metadata.json
+          git commit -m "Update cards.json (DB v$(python3 -c 'import json; print(json.load(open("metadata.json"))["version"])'))"
+          git push origin main
