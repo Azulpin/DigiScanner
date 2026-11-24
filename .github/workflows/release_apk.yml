@@ -1,0 +1,54 @@
+name: Build & Release DigiScanner APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build_and_release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Configurar Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Restaurar keystore y key.properties
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > digimon_scanner/android/app/upload-keystore.jks
+          cat <<EOF > digimon_scanner/android/key.properties
+          storePassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyPassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyAlias=${{ secrets.KEY_ALIAS }}
+          storeFile=upload-keystore.jks
+          EOF
+
+      - name: Instalar dependencias y compilar APK
+        working-directory: digimon_scanner
+        run: |
+          flutter pub get
+          flutter build apk --release
+          mv build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/DigiScanner-${{ github.ref_name }}.apk
+
+      - name: Publicar Release en DigiScanner-release
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: Azulpin/DigiScanner-release
+          token: ${{ secrets.RELEASE_PAT }}
+          tag_name: ${{ github.ref_name }}
+          name: DigiScanner ${{ github.ref_name }}
+          body: "Actualización automática de DigiScanner (${{ github.ref_name }})."
+          prerelease: true
+          files: digimon_scanner/build/app/outputs/flutter-apk/DigiScanner-${{ github.ref_name }}.apk
