@@ -1,17 +1,17 @@
 import 'dart:convert';
 import 'dart:ui';
 import 'package:camera/camera.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'controllers/app_controller.dart';
+import 'services/update_service.dart';
 import 'views/decks_view.dart';
 import 'views/inventory_view.dart';
+import 'views/memory_gauge_view.dart';
 import 'views/scanner_view.dart';
 import 'views/splash_view.dart';
-import 'services/update_service.dart';
-import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
-import 'views/memory_gauge_view.dart';
 
 late List<CameraDescription> _cameras;
 final AppController _appController = AppController();
@@ -23,7 +23,7 @@ Future<void> main() async {
   _appController.cargarTodo();
   await Firebase.initializeApp();
 
-    // Envía errores de interfaz Flutter a Crashlytics
+  // Envía errores de interfaz Flutter a Crashlytics
   FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
 
   // Envía errores asíncronos (red, Firebase, hilos) a Crashlytics
@@ -31,6 +31,7 @@ Future<void> main() async {
     FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
     return true;
   };
+
   runApp(
     MaterialApp(
       debugShowCheckedModeBanner: false,
@@ -209,7 +210,8 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
               cameras: _cameras,
               esModoInventario: true,
             ),
-          _ => InventoryView(ctrl: widget.ctrl),
+          3 => InventoryView(ctrl: widget.ctrl),
+          _ => const MemoryGaugeView(),
         };
 
         return Scaffold(
@@ -235,16 +237,9 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
                 icon: Icon(Icons.inventory_2_outlined),
                 label: 'Inventario',
               ),
-              // Si usas NavigationBar:
-              const NavigationDestination(
+              NavigationDestination(
                 icon: Icon(Icons.bolt_outlined),
                 selectedIcon: Icon(Icons.bolt),
-                label: 'Memoria',
-              ),
-
-              // Si usas BottomNavigationBar:
-              const BottomNavigationBarItem(
-                icon: Icon(Icons.bolt),
                 label: 'Memoria',
               ),
             ],
