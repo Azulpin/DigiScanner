@@ -197,35 +197,212 @@ class _InventoryViewState extends State<InventoryView> {
   }
 
   Future<void> _dialogoCrearInventarioNube() async {
-    final ctrlNombre = TextEditingController();
-    final ctrlPass = TextEditingController();
-    final ctrlAlias = TextEditingController(text: widget.ctrl.miAlias);
-    String origenCopia = '__VACIO__';
+      final ctrlNombre = TextEditingController();
+      final ctrlPass = TextEditingController();
+      final ctrlAlias = TextEditingController(text: widget.ctrl.miAlias);
+      String origenCopia = '__VACIO__';
 
-    final confirmar = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setStateDlg) => AlertDialog(
-          title: const Text('Crear lista en la nube'),
+      final confirmar = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setStateDlg) => AlertDialog(
+            title: const Text('Crear lista en la nube'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: ctrlNombre,
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Nombre de la lista',
+                      hintText: 'Ej: Pool Comunidad',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: ctrlPass,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Contraseña de edición',
+                      hintText: 'Necesaria para modificar cartas',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: ctrlAlias,
+                    decoration: const InputDecoration(
+                      labelText: 'Tu nombre visible al editar',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    value: origenCopia,
+                    decoration: const InputDecoration(
+                      labelText: 'Contenido inicial',
+                    ),
+                    items: [
+                      const DropdownMenuItem(
+                        value: '__VACIO__',
+                        child: Text('Lista vacía'),
+                      ),
+                      const DropdownMenuItem(
+                        value: '__PRINCIPAL__',
+                        child: Text('Copiar desde Principal'),
+                      ),
+                      ...widget.ctrl.otrosInventarios.keys.map(
+                        (k) => DropdownMenuItem(
+                          value: k,
+                          child: Text('Copiar desde $k'),
+                        ),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setStateDlg(() => origenCopia = v);
+                    },
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Crear y publicar'),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      if (confirmar != true) return;
+      final nombre = ctrlNombre.text.trim();
+      final pass = ctrlPass.text.trim();
+      if (nombre.isEmpty || pass.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+                content: Text('Debes indicar un nombre y una contraseña.')),
+          );
+        }
+        return;
+      }
+
+      await widget.ctrl.actualizarAlias(ctrlAlias.text);
+
+      Map<String, int>? iniciales;
+      if (origenCopia == '__PRINCIPAL__') {
+        iniciales = widget.ctrl.inventario;
+      } else if (origenCopia != '__VACIO__') {
+        iniciales = widget.ctrl.otrosInventarios[origenCopia];
+      }
+
+      try {
+        final codigo = await widget.ctrl.crearInventarioCompartidoNube(
+          nombre: nombre,
+          password: pass,
+          cartasIniciales: iniciales,
+        );
+        if (!mounted) return;
+        await Clipboard.setData(ClipboardData(text: codigo));
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Lista compartida creada'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Comparte este código para que otros puedan importarla (se importa con este código, no con el nombre):',
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                  decoration: BoxDecoration(
+                    color: Theme.of(ctx).colorScheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: SelectableText(
+                    codigo,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 1.5,
+                      color: Theme.of(ctx).colorScheme.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton.icon(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: codigo));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Código $codigo copiado')),
+                  );
+                },
+                icon: const Icon(Icons.copy, size: 18),
+                label: const Text('Copiar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Listo'),
+              ),
+            ],
+          ),
+        );
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Error al crear lista en la nube: $e')),
+          );
+        }
+      }
+    }
+
+    Future<void> _dialogoImportarInventarioNube({String? codigoPrefijado}) async {
+      final ctrlCodigo = TextEditingController(text: codigoPrefijado ?? '');
+      final ctrlPass = TextEditingController();
+      final ctrlAlias = TextEditingController(text: widget.ctrl.miAlias);
+
+      final confirmar = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(codigoPrefijado != null
+              ? 'Desbloquear edición'
+              : 'Importar lista compartida'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 TextField(
-                  controller: ctrlNombre,
-                  autofocus: true,
+                  controller: ctrlCodigo,
+                  readOnly: codigoPrefijado != null,
+                  autocorrect: false,
+                  enableSuggestions: false,
                   decoration: const InputDecoration(
-                    labelText: 'Nombre de la lista',
-                    hintText: 'Ej: Pool Comunidad Ourense',
+                    labelText: 'Código de la lista',
+                    hintText: 'Ej: DIGI-8K2P9',
+                    helperText: 'Introduce el código DIGI-XXXXX (no el nombre)',
                   ),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: ctrlPass,
                   obscureText: true,
+                  autofocus: codigoPrefijado != null,
                   decoration: const InputDecoration(
-                    labelText: 'Contraseña de edición',
-                    hintText: 'Necesaria para modificar cartas',
+                    labelText: 'Contraseña (opcional)',
+                    hintText: 'Vacío = solo lectura en tiempo real',
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -234,32 +411,6 @@ class _InventoryViewState extends State<InventoryView> {
                   decoration: const InputDecoration(
                     labelText: 'Tu nombre visible al editar',
                   ),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: origenCopia,
-                  decoration: const InputDecoration(
-                    labelText: 'Contenido inicial',
-                  ),
-                  items: [
-                    const DropdownMenuItem(
-                      value: '__VACIO__',
-                      child: Text('Lista vacía'),
-                    ),
-                    const DropdownMenuItem(
-                      value: '__PRINCIPAL__',
-                      child: Text('Copiar desde Principal'),
-                    ),
-                    ...widget.ctrl.otrosInventarios.keys.map(
-                      (k) => DropdownMenuItem(
-                        value: k,
-                        child: Text('Copiar desde $k'),
-                      ),
-                    ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setStateDlg(() => origenCopia = v);
-                  },
                 ),
               ],
             ),
@@ -271,147 +422,44 @@ class _InventoryViewState extends State<InventoryView> {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Crear y publicar'),
+              child: const Text('Conectar'),
             ),
           ],
         ),
-      ),
-    );
-
-    if (confirmar != true) return;
-    final nombre = ctrlNombre.text.trim();
-    final pass = ctrlPass.text.trim();
-    if (nombre.isEmpty || pass.isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-              content: Text('Debes indicar un nombre y una contraseña.')),
-        );
-      }
-      return;
-    }
-
-    await widget.ctrl.actualizarAlias(ctrlAlias.text);
-
-    Map<String, int>? iniciales;
-    if (origenCopia == '__PRINCIPAL__') {
-      iniciales = widget.ctrl.inventario;
-    } else if (origenCopia != '__VACIO__') {
-      iniciales = widget.ctrl.otrosInventarios[origenCopia];
-    }
-
-    try {
-      final codigo = await widget.ctrl.crearInventarioCompartidoNube(
-        nombre: nombre,
-        password: pass,
-        cartasIniciales: iniciales,
       );
-      if (!mounted) return;
-      await Clipboard.setData(ClipboardData(text: codigo));
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Lista creada. Código $codigo copiado al portapapeles.'),
-        ),
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error al crear lista en la nube: $e')),
+
+      if (confirmar != true) return;
+      final codigo = ctrlCodigo.text.trim();
+      if (codigo.isEmpty) return;
+
+      await widget.ctrl.actualizarAlias(ctrlAlias.text);
+
+      try {
+        final ok = await widget.ctrl.importarInventarioCompartidoNube(
+          codigo: codigo,
+          password: ctrlPass.text,
         );
+        if (!mounted) return;
+        if (!ok) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+                content: Text('No existe ninguna lista con ese código.')),
+          );
+        }
+      } on FormatException {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Contraseña incorrecta.')),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Error al conectar: $e')),
+          );
+        }
       }
     }
-  }
-
-  Future<void> _dialogoImportarInventarioNube({String? codigoPrefijado}) async {
-    final ctrlCodigo = TextEditingController(text: codigoPrefijado ?? '');
-    final ctrlPass = TextEditingController();
-    final ctrlAlias = TextEditingController(text: widget.ctrl.miAlias);
-
-    final confirmar = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(codigoPrefijado != null
-            ? 'Desbloquear edición'
-            : 'Importar lista compartida'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: ctrlCodigo,
-                readOnly: codigoPrefijado != null,
-                textCapitalization: TextCapitalization.characters,
-                decoration: const InputDecoration(
-                  labelText: 'Código de la lista',
-                  hintText: 'Ej: DIGI-8K2P9',
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: ctrlPass,
-                obscureText: true,
-                autofocus: codigoPrefijado != null,
-                decoration: const InputDecoration(
-                  labelText: 'Contraseña (opcional)',
-                  hintText: 'Vacío = solo lectura en tiempo real',
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: ctrlAlias,
-                decoration: const InputDecoration(
-                  labelText: 'Tu nombre visible al editar',
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Conectar'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmar != true) return;
-    final codigo = ctrlCodigo.text.trim();
-    if (codigo.isEmpty) return;
-
-    await widget.ctrl.actualizarAlias(ctrlAlias.text);
-
-    try {
-      final ok = await widget.ctrl.importarInventarioCompartidoNube(
-        codigo: codigo,
-        password: ctrlPass.text,
-      );
-      if (!mounted) return;
-      if (!ok) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-              content: Text('No existe ninguna lista con ese código.')),
-        );
-      }
-    } on FormatException {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Contraseña incorrecta.')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error al conectar: $e')),
-        );
-      }
-    }
-  }
 
   Future<void> _confirmarBorrarInventario(String nombre) async {
     final ok = await showDialog<bool>(
@@ -616,6 +664,13 @@ class _InventoryViewState extends State<InventoryView> {
       );
     }
   }
+  void _compartirInvitacionNube(String codigo, String nombre) {
+      Share.share(
+        'Únete a mi inventario "$nombre" en DigiScanner.\n'
+        'Código: $codigo\n'
+        '(Entra en Inventario → + → Importar lista compartida)',
+      );
+    }
 
   // ==================== BANNER NUBE ====================
 
@@ -673,6 +728,11 @@ class _InventoryViewState extends State<InventoryView> {
                 style: const TextStyle(fontSize: 13),
               ),
             ),
+            IconButton(
+                        tooltip: 'Compartir invitación',
+                        icon: const Icon(Icons.share, size: 18),
+                        onPressed: () => _compartirInvitacionNube(codigo, config.nombre),
+                      ),
             TextButton.icon(
               onPressed: () =>
                   _dialogoImportarInventarioNube(codigoPrefijado: codigo),
@@ -746,6 +806,12 @@ class _InventoryViewState extends State<InventoryView> {
                 ),
               ),
             ),
+            IconButton(
+                        tooltip: 'Compartir invitación',
+                        icon: Icon(Icons.share,
+                            size: 18, color: colors.onPrimaryContainer),
+                        onPressed: () => _compartirInvitacionNube(codigo, config.nombre),
+                      ),
             FilledButton.tonal(
               onPressed: () => widget.ctrl.soltarTurnoNube(codigo),
               child: const Text('Soltar turno'),
@@ -783,6 +849,12 @@ class _InventoryViewState extends State<InventoryView> {
               ),
             ),
           ),
+          IconButton(
+                    tooltip: 'Compartir invitación',
+                    icon: Icon(Icons.share,
+                        size: 18, color: colors.onSecondaryContainer),
+                    onPressed: () => _compartirInvitacionNube(codigo, config.nombre),
+                  ),
           FilledButton(
             onPressed: () async {
               final ok = await widget.ctrl.tomarTurnoNube(codigo);

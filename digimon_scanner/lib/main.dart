@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import 'views/scanner_view.dart';
 import 'views/splash_view.dart';
 import 'services/update_service.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 
 late List<CameraDescription> _cameras;
 final AppController _appController = AppController();
@@ -20,6 +22,14 @@ Future<void> main() async {
   _appController.cargarTodo();
   await Firebase.initializeApp();
 
+    // Envía errores de interfaz Flutter a Crashlytics
+  FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
+
+  // Envía errores asíncronos (red, Firebase, hilos) a Crashlytics
+  PlatformDispatcher.instance.onError = (error, stack) {
+    FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
+    return true;
+  };
   runApp(
     MaterialApp(
       debugShowCheckedModeBanner: false,

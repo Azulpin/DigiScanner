@@ -81,41 +81,49 @@ class SharedInventoryService {
   /// Devuelve {'nombre': String, 'puedeEditar': bool, 'cartas': Map<String, int>}
   /// o null si el código no existe. Lanza FormatException si la contraseña no coincide.
   Future<dynamic> importarInventarioNube({
-    required String codigo,
-    String? password,
-  }) async {
-    if (!disponible) {
-      throw StateError('Firebase no está configurado todavía.');
-    }
-    final codigoLimpio = codigo.trim().toUpperCase();
-    final snap = await _db.ref('inventarios/$codigoLimpio').get();
-
-    if (!snap.exists || snap.value is! Map) return null;
-
-    final data = Map<String, dynamic>.from(snap.value as Map);
-    final nombre = (data['nombre'] as String?) ?? codigoLimpio;
-    final hashRemoto = data['passwordHash'] as String?;
-
-    final rawCartas = data['cartas'] is Map
-        ? Map<String, dynamic>.from(data['cartas'] as Map)
-        : <String, dynamic>{};
-    final cartas = rawCartas.map((k, v) => MapEntry(k, (v as num).toInt()));
-
-    bool puedeEditar = false;
-    if (password != null && password.trim().isNotEmpty) {
-      if (hashPassword(password) != hashRemoto) {
-        throw const FormatException('Contraseña incorrecta');
+      required String codigo,
+      String? password,
+    }) async {
+      if (!disponible) {
+        throw StateError('Firebase no está configurado todavía.');
       }
-      puedeEditar = true;
-    }
+      var codigoLimpio = codigo.trim().toUpperCase();
+      if (!codigoLimpio.startsWith('DIGI-') && codigoLimpio.length == 5) {
+        codigoLimpio = 'DIGI-$codigoLimpio';
+      }
 
-    return {
-      'codigo': codigoLimpio,
-      'nombre': nombre,
-      'puedeEditar': puedeEditar,
-      'cartas': cartas,
-    };
-  }
+      final event = await _db
+          .ref('inventarios/$codigoLimpio')
+          .once()
+          .timeout(const Duration(seconds: 10));
+      final snap = event.snapshot;
+
+      if (!snap.exists || snap.value is! Map) return null;
+
+      final data = Map<String, dynamic>.from(snap.value as Map);
+      final nombre = (data['nombre'] as String?) ?? codigoLimpio;
+      final hashRemoto = data['passwordHash'] as String?;
+
+      final rawCartas = data['cartas'] is Map
+          ? Map<String, dynamic>.from(data['cartas'] as Map)
+          : <String, dynamic>{};
+      final cartas = rawCartas.map((k, v) => MapEntry(k, (v as num).toInt()));
+
+      bool puedeEditar = false;
+      if (password != null && password.trim().isNotEmpty) {
+        if (hashPassword(password) != hashRemoto) {
+          throw const FormatException('Contraseña incorrecta');
+        }
+        puedeEditar = true;
+      }
+
+      return {
+        'codigo': codigoLimpio,
+        'nombre': nombre,
+        'puedeEditar': puedeEditar,
+        'cartas': cartas,
+      };
+    }
 
   Stream<EstadoNubeInventario> escucharInventario(String codigo) {
     if (!disponible) {
@@ -177,18 +185,19 @@ class SharedInventoryService {
   }
 
   Future<void> soltarTurno({
-    required String codigo,
-    required String miDeviceId,
-  }) async {
-    if (!disponible) return;
-    final lockRef = _db.ref('inventarios/$codigo/lock');
-    final snap = await lockRef.get();
-    if (snap.exists && snap.value is Map) {
-      if ((snap.value as Map)['holderId'] == miDeviceId) {
-        await lockRef.remove();
+      required String codigo,
+      required String miDeviceId,
+    }) async {
+      if (!disponible) return;
+      final lockRef = _db.ref('inventarios/$codigo/lock');
+      final event = await lockRef.once();
+      final snap = event.snapshot;
+      if (snap.exists && snap.value is Map) {
+        if ((snap.value as Map)['holderId'] == miDeviceId) {
+          await lockRef.remove();
+        }
       }
     }
-  }
 
   Future<void> guardarCartasNube({
     required String codigo,
@@ -213,7 +222,8 @@ class SharedInventoryService {
           .orderByChild('updatedAt')
           .endAt(limiteMs);
 
-      final snap = await query.get();
+      final event = await query.once();
+      final snap = event.snapshot;
       if (!snap.exists || snap.value is! Map) return 0;
 
       final data = Map<String, dynamic>.from(snap.value as Map);
