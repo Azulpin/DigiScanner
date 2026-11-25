@@ -25,20 +25,29 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Instalar dependencias
+        working-directory: digimon_scanner
+        run: flutter pub get
+
+      - name: Quality Gates (Análisis estático y tests)
+        working-directory: digimon_scanner
+        run: |
+          flutter analyze --no-fatal-infos
+          flutter test
+
       - name: Restaurar keystore y key.properties
         run: |
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > digimon_scanner/android/app/upload-keystore.jks
           cat <<EOF > digimon_scanner/android/key.properties
           storePassword=${{ secrets.KEYSTORE_PASSWORD }}
-          keyPassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyPassword=${{ secrets.KEY_PASSWORD }}
           keyAlias=${{ secrets.KEY_ALIAS }}
           storeFile=upload-keystore.jks
           EOF
 
-      - name: Instalar dependencias y compilar APK
+      - name: Compilar APK Release
         working-directory: digimon_scanner
         run: |
-          flutter pub get
           flutter build apk --release
           mv build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/DigiScanner-${{ github.ref_name }}.apk
 
@@ -49,6 +58,6 @@ jobs:
           token: ${{ secrets.RELEASE_PAT }}
           tag_name: ${{ github.ref_name }}
           name: DigiScanner ${{ github.ref_name }}
-          body: "Actualización automática de DigiScanner (${{ github.ref_name }})."
+          generate_release_notes: true
           prerelease: true
           files: digimon_scanner/build/app/outputs/flutter-apk/DigiScanner-${{ github.ref_name }}.apk
