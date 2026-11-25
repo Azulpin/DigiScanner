@@ -11,6 +11,7 @@ import 'views/splash_view.dart';
 import 'services/update_service.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import 'views/memory_gauge_view.dart';
 
 late List<CameraDescription> _cameras;
 final AppController _appController = AppController();
@@ -233,6 +234,18 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
               NavigationDestination(
                 icon: Icon(Icons.inventory_2_outlined),
                 label: 'Inventario',
+              ),
+              // Si usas NavigationBar:
+              const NavigationDestination(
+                icon: Icon(Icons.bolt_outlined),
+                selectedIcon: Icon(Icons.bolt),
+                label: 'Memoria',
+              ),
+
+              // Si usas BottomNavigationBar:
+              const BottomNavigationBarItem(
+                icon: Icon(Icons.bolt),
+                label: 'Memoria',
               ),
             ],
           ),
