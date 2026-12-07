@@ -1,5 +1,88 @@
+import 'dart:async';
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import '../controllers/app_controller.dart';
+
+class BotonCantidadHold extends StatefulWidget {
+  final String etiqueta;
+  final VoidCallback? onPaso;
+  final Duration intervalo;
+  final Color? colorTexto;
+
+  const BotonCantidadHold({
+    super.key,
+    required this.etiqueta,
+    required this.onPaso,
+    this.intervalo = const Duration(milliseconds: 750),
+    this.colorTexto,
+  });
+
+  @override
+  State<BotonCantidadHold> createState() => _BotonCantidadHoldState();
+}
+
+class _BotonCantidadHoldState extends State<BotonCantidadHold> {
+  Timer? _timerInicial;
+  Timer? _timerRepeticion;
+
+  void _iniciarHold() {
+    if (widget.onPaso == null) return;
+    _detenerHold();
+    _timerInicial = Timer(const Duration(milliseconds: 450), () {
+      _timerRepeticion = Timer.periodic(widget.intervalo, (_) {
+        if (widget.onPaso == null) {
+          _detenerHold();
+          return;
+        }
+        HapticFeedback.selectionClick();
+        widget.onPaso!();
+      });
+    });
+  }
+
+  void _detenerHold() {
+    _timerInicial?.cancel();
+    _timerRepeticion?.cancel();
+  }
+
+  @override
+  void dispose() {
+    _detenerHold();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final habilitado = widget.onPaso != null;
+    return GestureDetector(
+      onTapDown: habilitado ? (_) => _iniciarHold() : null,
+      onTapUp: (_) => _detenerHold(),
+      onTapCancel: _detenerHold,
+      child: OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          minimumSize: const Size(42, 32),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          visualDensity: VisualDensity.compact,
+        ),
+        onPressed: habilitado
+            ? () {
+                HapticFeedback.lightImpact();
+                widget.onPaso!();
+              }
+            : null,
+        child: Text(
+          widget.etiqueta,
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            fontSize: 12,
+            color: habilitado ? widget.colorTexto : null,
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 void mostrarBurbujaCarta(
   BuildContext context,

@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -18,9 +17,10 @@ class CardRuleInfo {
   final Color color;
   const CardRuleInfo(this.texto, this.corto, this.color);
 }
+
 class ResultadoConversionReceta {
   final bool exito;
-  final List errores;
+  final List<String> errores;
 
   const ResultadoConversionReceta({
     required this.exito,
@@ -48,12 +48,14 @@ class InventarioNubeConfig {
   final String codigo;
   String nombre;
   bool puedeEditar;
+  String? password;
   Map<String, int> cartas;
 
   InventarioNubeConfig({
     required this.codigo,
     required this.nombre,
     required this.puedeEditar,
+    this.password,
     Map<String, int>? cartas,
   }) : cartas = cartas ?? {};
 
@@ -61,6 +63,7 @@ class InventarioNubeConfig {
         'codigo': codigo,
         'nombre': nombre,
         'puedeEditar': puedeEditar,
+        if (password != null) 'password': password,
         'cartas': cartas,
       };
 
@@ -70,6 +73,7 @@ class InventarioNubeConfig {
       codigo: json['codigo'] as String,
       nombre: json['nombre'] as String,
       puedeEditar: json['puedeEditar'] as bool? ?? false,
+      password: json['password'] as String?,
       cartas: raw.map((k, v) => MapEntry(k, (v as num).toInt())),
     );
   }
@@ -89,19 +93,22 @@ class AppController extends ChangeNotifier {
   Map<String, InventarioNubeConfig> inventariosNube = {};
   Map<String, Map<String, int>> recetas = {};
 
-  /// null = Principal, claveBD = Base de datos, 'cloud:CODIGO' = Nube, otro = Local adicional
+  Map<String, int> escaneadasDeck = {};
+  Map<String, int> escaneadasInventario = {};
+
   String? inventarioSeleccionado;
 
   String miDeviceId = '';
   String miAlias = 'Usuario';
   final Map<String, EstadoNubeInventario> estadosNube = {};
   final Map<String, StreamSubscription<EstadoNubeInventario>> _subsNube = {};
+  Set<String> _solicitudesProcesadas = {};
 
   bool cargado = false;
   bool descontarCartasEnDecks = false;
 
   List<List<String>> parejasProhibidas = [];
-  var gruposEleccion = [];
+  List<Map<String, dynamic>> gruposEleccion = [];
 
   static const _urlMetadata =
       'https://raw.githubusercontent.com/Azulpin/DigiScanner-release/main/metadata.json';
@@ -215,8 +222,6 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  // ==================== CARGA Y GUARDADO ====================
-
   Future<void> cargarTodo() async {
     final jsonStr = await _cargarJsonCartasConActualizacion();
     final prefs = await SharedPreferences.getInstance();
@@ -249,6 +254,19 @@ class AppController extends ChangeNotifier {
         ? Map<String, int>.from(jsonDecode(invRaw) as Map)
         : {};
 
+    final scanDeckRaw = prefs.getString('escaneadas_deck');
+    escaneadasDeck = scanDeckRaw != null
+        ? Map<String, int>.from(jsonDecode(scanDeckRaw) as Map)
+        : {};
+
+    final scanInvRaw = prefs.getString('escaneadas_inventario');
+    escaneadasInventario = scanInvRaw != null
+        ? Map<String, int>.from(jsonDecode(scanInvRaw) as Map)
+        : {};
+
+    _solicitudesProcesadas =
+        (prefs.getStringList('solicitudes_nube_procesadas') ?? []).toSet();
+
     final nubeRaw = prefs.getString('inventarios_nube');
     if (nubeRaw != null) {
       final decodedNube = jsonDecode(nubeRaw) as Map<String, dynamic>;
@@ -274,11 +292,47 @@ class AppController extends ChangeNotifier {
       _suscribirInventarioNube(codigo);
     }
 
-    // Limpieza silenciosa de listas con más de 4 meses sin actividad
-    nubeService.limpiarInventariosCaducados(diasInactividad: 120).catchError((_) => 0);
+    nubeService
+        .limpiarInventariosCaducados(diasInactividad: 120)
+        .catchError((_) => 0);
 
     cargado = true;
     notifyListeners();
+  }
+
+  Map<String, int> obtenerEscaneadas(bool esModoInventario) =>
+      esModoInventario ? escaneadasInventario : escaneadasDeck;
+
+  void modificarCantidadEscaneada({
+    required bool esModoInventario,
+    required String codigo,
+    required int delta,
+  }) {
+    final mapa = obtenerEscaneadas(esModoInventario);
+    final actual = mapa[codigo] ?? 0;
+    final limite = esModoInventario ? 9999 : maxCopiasCarta(codigo);
+    final nuevo = (actual + delta).clamp(0, limite);
+
+    if (nuevo <= 0) {
+      mapa.remove(codigo);
+    } else {
+      mapa[codigo] = nuevo;
+    }
+
+    notifyListeners();
+    _guardarEscaneadasEnDisco(esModoInventario);
+  }
+
+  void limpiarEscaneadas(bool esModoInventario) {
+    obtenerEscaneadas(esModoInventario).clear();
+    notifyListeners();
+    _guardarEscaneadasEnDisco(esModoInventario);
+  }
+
+  Future<void> _guardarEscaneadasEnDisco(bool esModoInventario) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = esModoInventario ? 'escaneadas_inventario' : 'escaneadas_deck';
+    await prefs.setString(key, jsonEncode(obtenerEscaneadas(esModoInventario)));
   }
 
   Future<void> actualizarAlias(String nuevoAlias) async {
@@ -365,8 +419,6 @@ class AppController extends ChangeNotifier {
     await prefs.setString('recetas_guardadas', jsonEncode(recetas));
   }
 
-  // ==================== UTILIDADES DE CARTAS ====================
-
   String formatearCarta(String codigo) {
     final info = catalogo[codigo];
     if (info == null) return codigo;
@@ -392,8 +444,6 @@ class AppController extends ChangeNotifier {
     }
     return CardRuleInfo('Hasta $max copias', 'MAX $max', Colors.blue);
   }
-
-  // ==================== DECKS Y RECETAS ====================
 
   void guardarDeck(String nombre, Map<String, int> cartas) {
     decks[nombre] = Map<String, int>.from(cartas);
@@ -447,115 +497,108 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     _guardarRecetasEnDisco();
   }
-  /// Devuelve un mapa {codigo: copiasFaltantes} comparando la receta con Principal
-    Map calcularFaltantesReceta(Map cartasReceta) {
-      final faltantes = {};
-      cartasReceta.forEach((codigo, pedidas) {
-        final cantPedida = (pedidas as num).toInt();
-        if (cantPedida <= 0) return;
-        final tengo = inventario[codigo] ?? 0;
-        if (cantPedida > tengo) {
-          faltantes[codigo] = cantPedida - tengo;
-        }
-      });
-      return faltantes;
-    }
 
-    /// Registra automáticamente en Principal las copias que faltan de una receta.
-    /// Devuelve el total de copias añadidas (0 si ya tenías todas).
-    int registrarFaltantesDeReceta(String nombreReceta) {
-      final cartasReceta = recetas[nombreReceta];
-      if (cartasReceta == null) return 0;
+  Map<String, int> calcularFaltantesReceta(Map<String, int> cartasReceta) {
+    final faltantes = <String, int>{};
+    cartasReceta.forEach((codigo, pedidas) {
+      if (pedidas <= 0) return;
+      final tengo = inventario[codigo] ?? 0;
+      if (pedidas > tengo) {
+        faltantes[codigo] = pedidas - tengo;
+      }
+    });
+    return faltantes;
+  }
 
-      final faltantes = calcularFaltantesReceta(cartasReceta);
-      if (faltantes.isEmpty) return 0;
+  int registrarFaltantesDeReceta(String nombreReceta) {
+    final cartasReceta = recetas[nombreReceta];
+    if (cartasReceta == null) return 0;
 
-      int totalAgregadas = 0;
-      faltantes.forEach((codigo, cant) {
-        final sumar = (cant as num).toInt();
-        inventario[codigo] = (inventario[codigo] ?? 0) + sumar;
-        totalAgregadas += sumar;
-      });
+    final faltantes = calcularFaltantesReceta(cartasReceta);
+    if (faltantes.isEmpty) return 0;
 
-      notifyListeners();
-      _guardarInventarioEnDisco();
-      return totalAgregadas;
-    }
+    int totalAgregadas = 0;
+    faltantes.forEach((codigo, sumar) {
+      inventario[codigo] = (inventario[codigo] ?? 0) + sumar;
+      totalAgregadas += sumar;
+    });
 
-    /// Comprueba si una receta cumple las reglas legales (50 principales + 0-5 Digi-Eggs + límites de copias)
-    ResultadoConversionReceta validarRecetaParaDeck(Map cartasReceta) {
-      final errores = [];
-      int totalMain = 0;
-      int totalEggs = 0;
+    notifyListeners();
+    _guardarInventarioEnDisco();
+    return totalAgregadas;
+  }
 
-      final mapaLimpio = <String, int>{};
-      cartasReceta.forEach((k, v) {
-        final cant = (v as num).toInt();
-        if (cant > 0) mapaLimpio[k.toString()] = cant;
-      });
+  ResultadoConversionReceta validarRecetaParaDeck(
+    Map<String, int> cartasReceta,
+  ) {
+    final errores = <String>[];
+    int totalMain = 0;
+    int totalEggs = 0;
 
-      mapaLimpio.forEach((codigo, cant) {
-        if (esDigiEgg(codigo)) {
-          totalEggs += cant;
-        } else {
-          totalMain += cant;
-        }
+    final mapaLimpio = <String, int>{};
+    cartasReceta.forEach((codigo, cant) {
+      if (cant > 0) mapaLimpio[codigo] = cant;
+    });
 
-        final maxPermitidas = maxCopiasCarta(codigo);
-        if (maxPermitidas == 0) {
-          errores.add('$codigo está prohibida (0 copias permitidas).');
-        } else if (cant > maxPermitidas) {
-          errores.add(
-            '$codigo tiene $cant copias (máximo legal: $maxPermitidas).',
-          );
-        }
-      });
-
-      if (totalMain != 50) {
-        errores.add(
-          'El mazo principal debe tener exactamente 50 cartas (tiene $totalMain).',
-        );
+    mapaLimpio.forEach((codigo, cant) {
+      if (esDigiEgg(codigo)) {
+        totalEggs += cant;
+      } else {
+        totalMain += cant;
       }
 
-      if (totalEggs > 5) {
+      final maxPermitidas = maxCopiasCarta(codigo);
+      if (maxPermitidas == 0) {
+        errores.add('$codigo está prohibida (0 copias permitidas).');
+      } else if (cant > maxPermitidas) {
         errores.add(
-          'El mazo de Digi-Eggs admite entre 0 y 5 cartas (tiene $totalEggs).',
+          '$codigo tiene $cant copias (máximo legal: $maxPermitidas).',
         );
       }
+    });
 
-      errores.addAll(validarCombinacionesDeck(mapaLimpio));
-
-      return ResultadoConversionReceta(
-        exito: errores.isEmpty,
-        errores: errores,
+    if (totalMain != 50) {
+      errores.add(
+        'El mazo principal debe tener exactamente 50 cartas (tiene $totalMain).',
       );
     }
 
-    /// Convierte una receta válida en un deck guardado
-    ResultadoConversionReceta convertirRecetaADeck(
-      String nombreReceta, {
-      String? nombreDeck,
-    }) {
-      final cartasReceta = recetas[nombreReceta];
-      if (cartasReceta == null) {
-        return const ResultadoConversionReceta(
-          exito: false,
-          errores: ['No se encontró la receta seleccionada.'],
-        );
-      }
-
-      final validacion = validarRecetaParaDeck(cartasReceta);
-      if (!validacion.exito) return validacion;
-
-      final destino = (nombreDeck != null && nombreDeck.trim().isNotEmpty)
-          ? nombreDeck.trim()
-          : nombreReceta;
-
-      guardarDeck(destino, Map<String, int>.from(cartasReceta));
-      return validacion;
+    if (totalEggs > 5) {
+      errores.add(
+        'El mazo de Digi-Eggs admite entre 0 y 5 cartas (tiene $totalEggs).',
+      );
     }
 
-  // ==================== INVENTARIOS LOCALES ====================
+    errores.addAll(validarCombinacionesDeck(mapaLimpio));
+
+    return ResultadoConversionReceta(
+      exito: errores.isEmpty,
+      errores: errores,
+    );
+  }
+
+  ResultadoConversionReceta convertirRecetaADeck(
+    String nombreReceta, {
+    String? nombreDeck,
+  }) {
+    final cartasReceta = recetas[nombreReceta];
+    if (cartasReceta == null) {
+      return const ResultadoConversionReceta(
+        exito: false,
+        errores: ['No se encontró la receta seleccionada.'],
+      );
+    }
+
+    final validacion = validarRecetaParaDeck(cartasReceta);
+    if (!validacion.exito) return validacion;
+
+    final destino = (nombreDeck != null && nombreDeck.trim().isNotEmpty)
+        ? nombreDeck.trim()
+        : nombreReceta;
+
+    guardarDeck(destino, Map<String, int>.from(cartasReceta));
+    return validacion;
+  }
 
   void sumarAlInventario(Map<String, int> cartas) {
     sumarAlInventarioEnPerfil(inventarioSeleccionado, cartas);
@@ -659,19 +702,93 @@ class AppController extends ChangeNotifier {
     _guardarOtrosInventariosEnDisco();
   }
 
-  // ==================== INVENTARIOS COMPARTIDOS EN LA NUBE ====================
-
   void _suscribirInventarioNube(String codigo) {
     _subsNube[codigo]?.cancel();
     _subsNube[codigo] = nubeService.escucharInventario(codigo).listen((estado) {
       estadosNube[codigo] = estado;
       final config = inventariosNube[codigo];
       if (config != null && estado.existeEnNube) {
-              config.cartas = Map<String, int>.from(estado.cartas);
-              _guardarInventariosNubeEnDisco();
-            }
-            notifyListeners();
-      });
+        config.cartas = Map<String, int>.from(estado.cartas);
+        _guardarInventariosNubeEnDisco();
+      }
+
+      for (final sol in estado.solicitudes) {
+        if (sol.solicitanteId == miDeviceId &&
+            sol.estado == 'validada' &&
+            !_solicitudesProcesadas.contains(sol.id)) {
+          _procesarSolicitudValidadaParaMi(codigo, config?.nombre, sol);
+        }
+      }
+
+      notifyListeners();
+    });
+  }
+
+  Future<void> _procesarSolicitudValidadaParaMi(
+    String codigo,
+    String? nombreNube,
+    SolicitudIntercambioNube sol,
+  ) async {
+    _solicitudesProcesadas.add(sol.id);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      'solicitudes_nube_procesadas',
+      _solicitudesProcesadas.toList(),
+    );
+
+    final baseNombre =
+        'Lista de ${sol.nombreInventarioNube.isNotEmpty ? sol.nombreInventarioNube : (nombreNube ?? codigo)}';
+    var nombreFinal = baseNombre;
+    int contador = 2;
+    while (otrosInventarios.containsKey(nombreFinal)) {
+      nombreFinal = '$baseNombre ($contador)';
+      contador++;
+    }
+
+    if (sol.cartas.isNotEmpty) {
+      otrosInventarios[nombreFinal] = Map<String, int>.from(sol.cartas);
+      await _guardarOtrosInventariosEnDisco();
+      notifyListeners();
+    }
+
+    await nubeService.eliminarSolicitudIntercambio(
+      codigo: codigo,
+      solicitudId: sol.id,
+    );
+  }
+
+  Future<void> enviarSolicitudNube({
+    required String codigo,
+    required Map<String, int> cartas,
+  }) async {
+    final config = inventariosNube[codigo];
+    await nubeService.crearSolicitudIntercambio(
+      codigo: codigo,
+      nombreInventarioNube: config?.nombre ?? codigo,
+      solicitanteId: miDeviceId,
+      solicitanteNombre: miAlias,
+      cartas: cartas,
+    );
+  }
+
+  Future<Map<String, int>> validarSolicitudNube({
+    required String codigo,
+    required SolicitudIntercambioNube solicitud,
+  }) async {
+    return nubeService.validarSolicitudIntercambio(
+      codigo: codigo,
+      solicitud: solicitud,
+    );
+  }
+
+  Future<void> rechazarSolicitudNube({
+    required String codigo,
+    required String solicitudId,
+  }) async {
+    await nubeService.rechazarSolicitudIntercambio(
+      codigo: codigo,
+      solicitudId: solicitudId,
+    );
   }
 
   bool puedeEditarNubeAhora(String codigo) {
@@ -696,6 +813,7 @@ class AppController extends ChangeNotifier {
       codigo: codigo,
       nombre: nombre.trim(),
       puedeEditar: true,
+      password: password.trim(),
       cartas: Map<String, int>.from(cartasIniciales ?? {}),
     );
     _suscribirInventarioNube(codigo);
@@ -716,10 +834,14 @@ class AppController extends ChangeNotifier {
     if (res == null) return false;
 
     final codigoLimpio = res['codigo'] as String;
+    final passLimpia = password?.trim();
     inventariosNube[codigoLimpio] = InventarioNubeConfig(
       codigo: codigoLimpio,
       nombre: res['nombre'] as String,
       puedeEditar: res['puedeEditar'] as bool,
+      password: (passLimpia != null && passLimpia.isNotEmpty)
+          ? passLimpia
+          : inventariosNube[codigoLimpio]?.password,
       cartas: Map<String, int>.from(res['cartas'] as Map<String, int>),
     );
     _suscribirInventarioNube(codigoLimpio);
@@ -760,34 +882,61 @@ class AppController extends ChangeNotifier {
     await _guardarInventariosNubeEnDisco();
   }
 
-  void combinarInventarios(String? origen, String? destino, bool borrarOrigen) {
-    final mapaOrigen = origen == null
-        ? Map<String, int>.from(inventario)
-        : Map<String, int>.from(otrosInventarios[origen] ?? {});
-
-    if (destino == null) {
-      mapaOrigen.forEach((cod, cant) {
-        inventario[cod] = (inventario[cod] ?? 0) + cant;
-      });
-    } else {
-      final dest = Map<String, int>.from(otrosInventarios[destino] ?? {});
-      mapaOrigen.forEach((cod, cant) {
-        dest[cod] = (dest[cod] ?? 0) + cant;
-      });
-      otrosInventarios[destino] = dest;
+  Map<String, int> _obtenerMapaEditable(String? perfil) {
+    if (perfil == null) return inventario;
+    if (esClaveNube(perfil)) {
+      final cod = codigoDesdeClaveNube(perfil);
+      return inventariosNube[cod]?.cartas ?? {};
     }
+    return otrosInventarios.putIfAbsent(perfil, () => {});
+  }
+
+  void _persistirPerfil(String? perfil) {
+    if (perfil == null) {
+      _guardarInventarioEnDisco();
+    } else if (esClaveNube(perfil)) {
+      final cod = codigoDesdeClaveNube(perfil);
+      final invNube = inventariosNube[cod];
+      if (invNube != null) {
+        _guardarInventariosNubeEnDisco();
+        nubeService.guardarCartasNube(codigo: cod, cartas: invNube.cartas);
+      }
+    } else {
+      _guardarOtrosInventariosEnDisco();
+    }
+  }
+
+  void combinarInventarios(String? origen, String? destino, bool borrarOrigen) {
+    if (esClaveNube(origen) &&
+        !puedeEditarNubeAhora(codigoDesdeClaveNube(origen!)) &&
+        borrarOrigen) {
+      return;
+    }
+    if (esClaveNube(destino) &&
+        !puedeEditarNubeAhora(codigoDesdeClaveNube(destino!))) {
+      return;
+    }
+
+    final mapaOrigen = Map<String, int>.from(_obtenerMapaEditable(origen));
+    final mapaDestino = _obtenerMapaEditable(destino);
+
+    mapaOrigen.forEach((cod, cant) {
+      mapaDestino[cod] = (mapaDestino[cod] ?? 0) + cant;
+    });
 
     if (borrarOrigen) {
       if (origen == null) {
         inventario.clear();
+      } else if (esClaveNube(origen)) {
+        inventariosNube[codigoDesdeClaveNube(origen)]?.cartas.clear();
       } else {
         otrosInventarios.remove(origen);
       }
     }
 
     notifyListeners();
-    _guardarInventarioEnDisco();
-    _guardarOtrosInventariosEnDisco();
+    _persistirPerfil(destino);
+    if (borrarOrigen) _persistirPerfil(origen);
   }
 
   void transferirACrearInventario(
@@ -796,6 +945,12 @@ class AppController extends ChangeNotifier {
     Map<String, int> cartasAMover,
     bool restarDeOrigen,
   ) {
+    if (restarDeOrigen &&
+        esClaveNube(origen) &&
+        !puedeEditarNubeAhora(codigoDesdeClaveNube(origen!))) {
+      return;
+    }
+
     final nuevo = Map<String, int>.from(otrosInventarios[nombreNuevo] ?? {});
     cartasAMover.forEach((cod, cant) {
       nuevo[cod] = (nuevo[cod] ?? 0) + cant;
@@ -803,25 +958,21 @@ class AppController extends ChangeNotifier {
     otrosInventarios[nombreNuevo] = nuevo;
 
     if (restarDeOrigen) {
-      final mapaOrigen = origen == null ? inventario : otrosInventarios[origen];
-      if (mapaOrigen != null) {
-        cartasAMover.forEach((cod, cant) {
-          final restante = (mapaOrigen[cod] ?? 0) - cant;
-          if (restante <= 0) {
-            mapaOrigen.remove(cod);
-          } else {
-            mapaOrigen[cod] = restante;
-          }
-        });
-      }
+      final mapaOrigen = _obtenerMapaEditable(origen);
+      cartasAMover.forEach((cod, cant) {
+        final restante = (mapaOrigen[cod] ?? 0) - cant;
+        if (restante <= 0) {
+          mapaOrigen.remove(cod);
+        } else {
+          mapaOrigen[cod] = restante;
+        }
+      });
     }
 
     notifyListeners();
-    _guardarInventarioEnDisco();
     _guardarOtrosInventariosEnDisco();
+    if (restarDeOrigen) _persistirPerfil(origen);
   }
-
-  // ==================== RESPALDOS ====================
 
   Future<void> exportarRespaldoCompleto() async {
     final backup = {
@@ -840,13 +991,15 @@ class AppController extends ChangeNotifier {
     final file = File('${dir.path}/digimon_respaldo_$fecha.json');
     await file.writeAsString(jsonEncode(backup));
 
-    await Share.shareXFiles(
-      [XFile(file.path)],
-      text: 'Respaldo completo Digimon Scanner ($fecha)',
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [XFile(file.path)],
+        text: 'Respaldo completo Digimon Scanner ($fecha)',
+      ),
     );
   }
 
-  Future<dynamic> seleccionarArchivoBackup() async {
+  Future<Map<String, dynamic>?> seleccionarArchivoBackup() async {
     final picked = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: ['json'],
@@ -892,6 +1045,78 @@ class AppController extends ChangeNotifier {
     await _guardarRecetasEnDisco();
   }
 
+  Future<void> convertirNubeALocal(String codigo) async {
+    final config = inventariosNube[codigo];
+    if (config == null) return;
+
+    var nombreLocal = config.nombre;
+    if (otrosInventarios.containsKey(nombreLocal) ||
+        nombreLocal.toLowerCase() == 'principal') {
+      nombreLocal = '$nombreLocal (local)';
+    }
+
+    otrosInventarios[nombreLocal] = Map<String, int>.from(config.cartas);
+    await _guardarOtrosInventariosEnDisco();
+    await eliminarInventarioNubeLocal(codigo);
+    seleccionarInventario(nombreLocal);
+  }
+
+  String _normalizarFragmentoCodigo(String raw) {
+    var s = raw.toUpperCase().replaceAll(' ', '');
+    if (s.startsWith('8T')) s = 'BT${s.substring(2)}';
+    if (s.startsWith('5T')) s = 'ST${s.substring(2)}';
+    return s
+        .replaceAll('O', '0')
+        .replaceAll('I', '1')
+        .replaceAll('L', '1');
+  }
+
+  List<String> buscarCartasSimilaresOCR(String textoCompletoOcr) {
+    final textoLimpio = textoCompletoOcr.toUpperCase();
+    final textoSinEspacios = textoLimpio.replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    if (textoSinEspacios.length < 4) return [];
+
+    final posiblesCodigos = RegExp(r'[A-Z0-9]{1,4}\s*[-–—]\s*[A-Z0-9]{0,3}')
+        .allMatches(textoLimpio)
+        .map((m) => _normalizarFragmentoCodigo(m.group(0)!))
+        .where((f) => f.length >= 3)
+        .toList();
+
+    final coincidencias = <MapEntry<String, int>>[];
+
+    catalogo.forEach((codigo, datos) {
+      final nombre = (datos['nombre'] ?? '').toString().toUpperCase();
+      final nombreNorm = nombre.replaceAll(RegExp(r'[^A-Z0-9]'), '');
+      if (nombreNorm.length < 5) return;
+
+      final coincideNombre = textoSinEspacios.contains(nombreNorm);
+      int bonusCodigo = 0;
+
+      for (final frag in posiblesCodigos) {
+        if (_esSubsecuencia(frag, codigo.toUpperCase())) {
+          final pts = 25 + frag.length * 4;
+          if (pts > bonusCodigo) bonusCodigo = pts;
+        }
+      }
+
+      if (coincideNombre || (bonusCodigo >= 45 && nombreNorm.length >= 6)) {
+        final puntuacion = (coincideNombre ? 60 : 0) + bonusCodigo;
+        coincidencias.add(MapEntry(codigo, puntuacion));
+      }
+    });
+
+    coincidencias.sort((a, b) => b.value.compareTo(a.value));
+    return coincidencias.take(3).map((e) => e.key).toList();
+  }
+
+  bool _esSubsecuencia(String fragmento, String codigoReal) {
+    int i = 0;
+    for (int j = 0; j < codigoReal.length && i < fragmento.length; j++) {
+      if (fragmento[i] == codigoReal[j]) i++;
+    }
+    return i == fragmento.length;
+  }
+
   @override
   void dispose() {
     for (final sub in _subsNube.values) {
@@ -899,19 +1124,4 @@ class AppController extends ChangeNotifier {
     }
     super.dispose();
   }
-  Future<void> convertirNubeALocal(String codigo) async {
-      final config = inventariosNube[codigo];
-      if (config == null) return;
-
-      var nombreLocal = config.nombre;
-      if (otrosInventarios.containsKey(nombreLocal) ||
-          nombreLocal.toLowerCase() == 'principal') {
-        nombreLocal = '$nombreLocal (local)';
-      }
-
-      otrosInventarios[nombreLocal] = Map<String, int>.from(config.cartas);
-      await _guardarOtrosInventariosEnDisco();
-      await eliminarInventarioNubeLocal(codigo);
-      seleccionarInventario(nombreLocal);
-    }
 }
