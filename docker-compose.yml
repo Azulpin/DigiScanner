@@ -1,0 +1,49 @@
+services:
+  digiscanner-web:
+    build:
+      context: ./digimon_scanner
+      dockerfile: Dockerfile
+      args:
+        APP_VERSION: ${APP_VERSION:-0.9.4}
+    image: digiscanner-web:${APP_VERSION:-0.9.4}
+    container_name: digiscanner-web
+    ports:
+      - "8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    networks:
+      - techwave-net
+    restart: unless-stopped
+
+  nginx-exporter:
+    image: nginx/nginx-prometheus-exporter:1.4.0
+    container_name: digiscanner-nginx-exporter
+    command:
+      - "--nginx.scrape-uri=http://digiscanner-web:8080/nginx_status"
+    ports:
+      - "9113:9113"
+    depends_on:
+      digiscanner-web:
+        condition: service_healthy
+    networks:
+      - techwave-net
+    restart: unless-stopped
+
+networks:
+  techwave-net:
+    driver: bridge

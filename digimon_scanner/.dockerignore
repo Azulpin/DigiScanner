@@ -1,0 +1,16 @@
+.git
+.gitignore
+.dart_tool
+.idea
+build
+android
+ios
+windows
+linux
+macos
+test
+*.jks
+*.keystore
+key.properties
+*.apk
+.env*

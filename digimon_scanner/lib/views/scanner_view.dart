@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
@@ -25,8 +26,7 @@ class ScannerView extends StatefulWidget {
 
 class _ScannerViewState extends State<ScannerView> with WidgetsBindingObserver {
   CameraController? _controller;
-  final TextRecognizer _textRecognizer =
-      TextRecognizer(script: TextRecognitionScript.latin);
+  TextRecognizer? _textRecognizer;
 
   Offset? _puntoEnfoque;
   Timer? _enfoqueTimer;
@@ -58,12 +58,16 @@ class _ScannerViewState extends State<ScannerView> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _iniciarCamara();
+    if (!kIsWeb) {
+      _textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
+      WidgetsBinding.instance.addObserver(this);
+      _iniciarCamara();
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (kIsWeb) return;
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       _controller?.dispose();
@@ -74,7 +78,7 @@ class _ScannerViewState extends State<ScannerView> with WidgetsBindingObserver {
   }
 
   Future<void> _iniciarCamara() async {
-    if (widget.cameras.isEmpty) return;
+    if (kIsWeb || widget.cameras.isEmpty) return;
 
     final cam = CameraController(
       widget.cameras.first,
@@ -193,14 +197,15 @@ class _ScannerViewState extends State<ScannerView> with WidgetsBindingObserver {
   }
 
   Future<void> _procesarFotograma(CameraImage image) async {
-    if (!_isScanning || _isProcessing) return;
+    final recognizer = _textRecognizer;
+    if (!_isScanning || _isProcessing || recognizer == null) return;
     _isProcessing = true;
 
     try {
       final inputImage = _convertirCameraImage(image);
       if (inputImage == null) return;
 
-      final recognizedText = await _textRecognizer.processImage(inputImage);
+      final recognizedText = await recognizer.processImage(inputImage);
       final ahora = DateTime.now();
 
       final Map<String, int> conteoActual = {};
@@ -242,7 +247,6 @@ class _ScannerViewState extends State<ScannerView> with WidgetsBindingObserver {
         return;
       }
 
-      // Si detectó un código exacto, limpiamos aviso y sugerencias OCR
       _framesSinCodigoExacto = 0;
       if ((_mostrarAvisoEnfoque || _sugerenciasOCR.isNotEmpty) && mounted) {
         setState(() {
@@ -389,16 +393,50 @@ class _ScannerViewState extends State<ScannerView> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    if (!kIsWeb) {
+      WidgetsBinding.instance.removeObserver(this);
+    }
     _enfoqueTimer?.cancel();
     _feedbackTimer?.cancel();
     _controller?.dispose();
-    _textRecognizer.close();
+    _textRecognizer?.close();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (kIsWeb || widget.cameras.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(
+          title:
+              Text(widget.esModoInventario ? 'Reg. Inventario' : 'Reg. Deck'),
+        ),
+        body: const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.no_photography_outlined,
+                    size: 56, color: Colors.grey),
+                SizedBox(height: 12),
+                Text(
+                  'Escáner de cámara disponible solo en móvil',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  textAlign: TextAlign.center,
+                ),
+                SizedBox(height: 8),
+                Text(
+                  'En la versión Web puedes añadir cartas desde Inventario → Por código o crear recetas desde Base de datos.',
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     if (_controller == null || !_controller!.value.isInitialized) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -452,7 +490,6 @@ class _ScannerViewState extends State<ScannerView> with WidgetsBindingObserver {
                         fit: StackFit.expand,
                         children: [
                           CameraPreview(_controller!),
-                          // Marco de enfoque central
                           Center(
                             child: AnimatedContainer(
                               duration: const Duration(milliseconds: 150),
@@ -489,7 +526,6 @@ class _ScannerViewState extends State<ScannerView> with WidgetsBindingObserver {
                                   : null,
                             ),
                           ),
-                          // Botón Parar / Reanudar arriba a la izquierda
                           Positioned(
                             top: 12,
                             left: 12,
@@ -531,7 +567,6 @@ class _ScannerViewState extends State<ScannerView> with WidgetsBindingObserver {
                               ),
                             ),
                           ),
-                          // Aviso de enfoque + sugerencias por nombre/código parcial
                           if (_isScanning &&
                               (_mostrarAvisoEnfoque ||
                                   _sugerenciasOCR.isNotEmpty))
@@ -627,7 +662,7 @@ class _ScannerViewState extends State<ScannerView> with WidgetsBindingObserver {
                 child: ListView.separated(
                   padding: const EdgeInsets.symmetric(vertical: 6),
                   itemCount: escaneadas.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1),
+                  separatorBuilder: (_, _) => const Divider(height: 1),
                   itemBuilder: (context, index) {
                     final e = escaneadas.entries.elementAt(index);
                     final maxCopias = widget.ctrl.maxCopiasCarta(e.key);

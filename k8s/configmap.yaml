@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: digiscanner-config
+  namespace: digiscanner
+  labels:
+    app: digiscanner
+data:
+  APP_ENV: "production"
+  APP_NAME: "DigiScanner Web"
+  CARDS_METADATA_URL: "https://raw.githubusercontent.com/Azulpin/DigiScanner-release/main/metadata.json"
+  CARDS_DATA_URL: "https://raw.githubusercontent.com/Azulpin/DigiScanner-release/main/cards.json"
+  NGINX_PORT: "8080"

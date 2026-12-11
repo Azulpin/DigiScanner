@@ -1,0 +1,4 @@
+aws_region   = "eu-west-1"
+project_name = "digiscanner"
+environment  = "prod"
+cluster_name = "techwave-digiscanner-eks"

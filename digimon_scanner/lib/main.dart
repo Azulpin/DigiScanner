@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:camera/camera.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'controllers/app_controller.dart';
@@ -13,24 +14,32 @@ import 'views/memory_gauge_view.dart';
 import 'views/scanner_view.dart';
 import 'views/splash_view.dart';
 
-late List<CameraDescription> _cameras;
+List<CameraDescription> _cameras = [];
 final AppController _appController = AppController();
 const _fileChannel = MethodChannel('DigiScanner/file_intent');
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  _cameras = await availableCameras();
+  if (!kIsWeb) {
+    try {
+      _cameras = await availableCameras();
+    } catch (_) {
+      _cameras = [];
+    }
+  }
   _appController.cargarTodo();
-  await Firebase.initializeApp();
 
-  // Envía errores de interfaz Flutter a Crashlytics
-  FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
-
-  // Envía errores asíncronos (red, Firebase, hilos) a Crashlytics
-  PlatformDispatcher.instance.onError = (error, stack) {
-    FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
-    return true;
-  };
+  if (!kIsWeb) {
+    try {
+      await Firebase.initializeApp();
+      FlutterError.onError =
+          FirebaseCrashlytics.instance.recordFlutterFatalError;
+      PlatformDispatcher.instance.onError = (error, stack) {
+        FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
+        return true;
+      };
+    } catch (_) {}
+  }
 
   runApp(
     MaterialApp(
@@ -63,10 +72,12 @@ class _DigimonHomeShellState extends State<DigimonHomeShell> {
   @override
   void initState() {
     super.initState();
-    _configurarReceptorArchivos();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      UpdateService.comprobarActualizacion(context);
-    });
+    if (!kIsWeb) {
+      _configurarReceptorArchivos();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        UpdateService.comprobarActualizacion(context);
+      });
+    }
   }
 
   @override

@@ -10,6 +10,7 @@ import '../services/shared_inventory_service.dart';
 import '../widgets/card_widgets.dart';
 import 'ajustes_view.dart';
 import 'transferencias_view.dart';
+import 'package:flutter/foundation.dart';
 
 class InventoryView extends StatefulWidget {
   final AppController ctrl;
@@ -1232,9 +1233,26 @@ class _InventoryViewState extends State<InventoryView> {
 
       final dir = await getTemporaryDirectory();
       final fecha = DateTime.now().toIso8601String().substring(0, 10);
-      final nombre = _esNube
-          ? (widget.ctrl.inventariosNube[_codigoNubeActivo]?.nombre ?? 'nube')
-          : (_perfilActivo ?? 'inventario');
+            final nombre = _esNube
+                ? (widget.ctrl.inventariosNube[_codigoNubeActivo]?.nombre ?? 'nube')
+                : (_perfilActivo ?? 'inventario');
+
+            if (kIsWeb) {
+              final bytes = Uint8List.fromList(utf8.encode(jsonEncode(payload)));
+              await SharePlus.instance.share(
+                ShareParams(
+                  files: [
+                    XFile.fromData(
+                      bytes,
+                      mimeType: 'application/json',
+                      name: 'digimon_${nombre}_$fecha.json',
+                    ),
+                  ],
+                  text: 'Inventario Digimon TCG ($nombre - $fecha)',
+                ),
+              );
+              return;
+            }
       final file = File('${dir.path}/digimon_${nombre}_$fecha.json');
       await file.writeAsString(jsonEncode(payload));
 

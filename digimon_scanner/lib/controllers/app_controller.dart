@@ -1,14 +1,17 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
 import '../services/shared_inventory_service.dart';
 
 class CardRuleInfo {
@@ -22,10 +25,7 @@ class ResultadoConversionReceta {
   final bool exito;
   final List<String> errores;
 
-  const ResultadoConversionReceta({
-    required this.exito,
-    required this.errores,
-  });
+  const ResultadoConversionReceta({required this.exito, required this.errores});
 }
 
 class EstadoValidacionDeck {
@@ -60,12 +60,12 @@ class InventarioNubeConfig {
   }) : cartas = cartas ?? {};
 
   Map<String, dynamic> toJson() => {
-        'codigo': codigo,
-        'nombre': nombre,
-        'puedeEditar': puedeEditar,
-        if (password != null) 'password': password,
-        'cartas': cartas,
-      };
+    'codigo': codigo,
+    'nombre': nombre,
+    'puedeEditar': puedeEditar,
+    if (password != null) 'password': password,
+    'cartas': cartas,
+  };
 
   factory InventarioNubeConfig.fromJson(Map<String, dynamic> json) {
     final raw = (json['cartas'] as Map<String, dynamic>?) ?? {};
@@ -123,11 +123,24 @@ class AppController extends ChangeNotifier {
       clave.substring(prefijoNube.length);
 
   Future<String> _cargarJsonCartasConActualizacion() async {
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    if (kIsWeb) {
+      try {
+        final respCards = await http
+            .get(Uri.parse('$_urlCards?t=$ts'))
+            .timeout(const Duration(seconds: 10));
+        if (respCards.statusCode == 200) {
+          jsonDecode(respCards.body);
+          return respCards.body;
+        }
+      } catch (_) {}
+      return rootBundle.loadString('assets/cards.json');
+    }
+
     final dir = await getApplicationDocumentsDirectory();
     final archivoLocal = File('${dir.path}/cards_cache.json');
     final prefs = await SharedPreferences.getInstance();
     final versionLocal = prefs.getInt(_keyVersionDb) ?? 0;
-    final ts = DateTime.now().millisecondsSinceEpoch;
 
     try {
       final respMeta = await http
@@ -245,8 +258,9 @@ class AppController extends ChangeNotifier {
 
     decks = _decodificarMapaAnidado(prefs.getString('decks_guardados'));
     deckStats = _decodificarMapaAnidado(prefs.getString('decks_stats'));
-    otrosInventarios =
-        _decodificarMapaAnidado(prefs.getString('otros_inventarios'));
+    otrosInventarios = _decodificarMapaAnidado(
+      prefs.getString('otros_inventarios'),
+    );
     recetas = _decodificarMapaAnidado(prefs.getString('recetas_guardadas'));
 
     final invRaw = prefs.getString('inventario_guardado');
@@ -271,8 +285,9 @@ class AppController extends ChangeNotifier {
     if (nubeRaw != null) {
       final decodedNube = jsonDecode(nubeRaw) as Map<String, dynamic>;
       decodedNube.forEach((k, v) {
-        inventariosNube[k] =
-            InventarioNubeConfig.fromJson(Map<String, dynamic>.from(v as Map));
+        inventariosNube[k] = InventarioNubeConfig.fromJson(
+          Map<String, dynamic>.from(v as Map),
+        );
       });
     }
 
@@ -288,13 +303,15 @@ class AppController extends ChangeNotifier {
     descontarCartasEnDecks =
         prefs.getBool('descontar_cartas_en_decks') ?? false;
 
-    for (final codigo in inventariosNube.keys) {
-      _suscribirInventarioNube(codigo);
-    }
+    if (!kIsWeb) {
+      for (final codigo in inventariosNube.keys) {
+        _suscribirInventarioNube(codigo);
+      }
 
-    nubeService
-        .limpiarInventariosCaducados(diasInactividad: 120)
-        .catchError((_) => 0);
+      nubeService
+          .limpiarInventariosCaducados(diasInactividad: 120)
+          .catchError((_) => 0);
+    }
 
     cargado = true;
     notifyListeners();
@@ -453,10 +470,7 @@ class AppController extends ChangeNotifier {
   }
 
   void actualizarStatsDeck(String nombre, int wins, int losses) {
-    deckStats[nombre] = {
-      'w': wins.clamp(0, 9999),
-      'l': losses.clamp(0, 9999),
-    };
+    deckStats[nombre] = {'w': wins.clamp(0, 9999), 'l': losses.clamp(0, 9999)};
     notifyListeners();
     _guardarDecksEnDisco();
   }
@@ -571,10 +585,7 @@ class AppController extends ChangeNotifier {
 
     errores.addAll(validarCombinacionesDeck(mapaLimpio));
 
-    return ResultadoConversionReceta(
-      exito: errores.isEmpty,
-      errores: errores,
-    );
+    return ResultadoConversionReceta(exito: errores.isEmpty, errores: errores);
   }
 
   ResultadoConversionReceta convertirRecetaADeck(
@@ -624,10 +635,7 @@ class AppController extends ChangeNotifier {
       });
       notifyListeners();
       _guardarInventariosNubeEnDisco();
-      nubeService.guardarCartasNube(
-        codigo: codigoNube,
-        cartas: invNube.cartas,
-      );
+      nubeService.guardarCartasNube(codigo: codigoNube, cartas: invNube.cartas);
       return;
     }
 
@@ -669,10 +677,7 @@ class AppController extends ChangeNotifier {
       }
       notifyListeners();
       _guardarInventariosNubeEnDisco();
-      nubeService.guardarCartasNube(
-        codigo: codigoNube,
-        cartas: invNube.cartas,
-      );
+      nubeService.guardarCartasNube(codigo: codigoNube, cartas: invNube.cartas);
       return;
     }
 
@@ -862,10 +867,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> soltarTurnoNube(String codigo) async {
-    await nubeService.soltarTurno(
-      codigo: codigo,
-      miDeviceId: miDeviceId,
-    );
+    await nubeService.soltarTurno(codigo: codigo, miDeviceId: miDeviceId);
     notifyListeners();
   }
 
@@ -986,8 +988,25 @@ class AppController extends ChangeNotifier {
       'recetas': recetas,
     };
 
-    final dir = await getTemporaryDirectory();
     final fecha = DateTime.now().toIso8601String().substring(0, 10);
+    if (kIsWeb) {
+      final bytes = Uint8List.fromList(utf8.encode(jsonEncode(backup)));
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile.fromData(
+              bytes,
+              mimeType: 'application/json',
+              name: 'digimon_respaldo_$fecha.json',
+            ),
+          ],
+          text: 'Respaldo completo Digimon Scanner ($fecha)',
+        ),
+      );
+      return;
+    }
+
+    final dir = await getTemporaryDirectory();
     final file = File('${dir.path}/digimon_respaldo_$fecha.json');
     await file.writeAsString(jsonEncode(backup));
 
@@ -1065,10 +1084,7 @@ class AppController extends ChangeNotifier {
     var s = raw.toUpperCase().replaceAll(' ', '');
     if (s.startsWith('8T')) s = 'BT${s.substring(2)}';
     if (s.startsWith('5T')) s = 'ST${s.substring(2)}';
-    return s
-        .replaceAll('O', '0')
-        .replaceAll('I', '1')
-        .replaceAll('L', '1');
+    return s.replaceAll('O', '0').replaceAll('I', '1').replaceAll('L', '1');
   }
 
   List<String> buscarCartasSimilaresOCR(String textoCompletoOcr) {
