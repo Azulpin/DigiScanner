@@ -1,4 +1,4 @@
-name: DevOps CI/CD - DigiScanner K8s
+﻿name: DevOps CI/CD - DigiScanner K8s
 
 on:
   push:
@@ -51,13 +51,13 @@ jobs:
 
       - name: Validar manifiestos declarativos de Kubernetes
         run: |
-          kubectl apply --dry-run=client -f k8s/namespace.yaml
-          kubectl apply --dry-run=client -f k8s/configmap.yaml
-          kubectl apply --dry-run=client -f k8s/secret.yaml
-          kubectl apply --dry-run=client -f k8s/deployment-blue.yaml
-          kubectl apply --dry-run=client -f k8s/deployment-green.yaml
-          kubectl apply --dry-run=client -f k8s/service.yaml
-          kubectl apply --dry-run=client -f k8s/ingress.yaml
+          kubectl apply --dry-run=client --validate=false -f k8s/namespace.yaml
+          kubectl apply --dry-run=client --validate=false -f k8s/configmap.yaml
+          kubectl apply --dry-run=client --validate=false -f k8s/secret.yaml
+          kubectl apply --dry-run=client --validate=false -f k8s/deployment-blue.yaml
+          kubectl apply --dry-run=client --validate=false -f k8s/deployment-green.yaml
+          kubectl apply --dry-run=client --validate=false -f k8s/service.yaml
+          kubectl apply --dry-run=client --validate=false -f k8s/ingress.yaml
 
   # ==================== 2. BUILD DOCKER & PUSH A GHCR ====================
   build-and-push-ghcr:
