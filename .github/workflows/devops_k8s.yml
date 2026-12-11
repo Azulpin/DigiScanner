@@ -49,15 +49,11 @@ jobs:
           terraform init -backend=false
           terraform validate
 
-      - name: Validar manifiestos declarativos de Kubernetes
+      - name: Validar manifiestos declarativos de Kubernetes (offline)
         run: |
-          kubectl apply --dry-run=client --validate=false -f k8s/namespace.yaml
-          kubectl apply --dry-run=client --validate=false -f k8s/configmap.yaml
-          kubectl apply --dry-run=client --validate=false -f k8s/secret.yaml
-          kubectl apply --dry-run=client --validate=false -f k8s/deployment-blue.yaml
-          kubectl apply --dry-run=client --validate=false -f k8s/deployment-green.yaml
-          kubectl apply --dry-run=client --validate=false -f k8s/service.yaml
-          kubectl apply --dry-run=client --validate=false -f k8s/ingress.yaml
+          curl -sL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
+          ./kubeconform -summary -strict k8s/
+          rm -f kubeconform LICENSE
 
   # ==================== 2. BUILD DOCKER & PUSH A GHCR ====================
   build-and-push-ghcr:
